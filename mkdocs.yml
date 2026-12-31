@@ -50,4 +50,4 @@ nav:
       - SQL, storage and formats: usage.md
       - Troubleshooting: troubleshooting.md
       - Build and test: development.md
-      - Source on GitHub: https://github.com/HamzaMPSY/pg_zarr/tree/dev
+      - Source on GitHub: https://github.com/HamzaMPSY/pg_zarr/tree/main

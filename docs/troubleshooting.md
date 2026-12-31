@@ -17,7 +17,7 @@ If the extension loads but a new function is missing, check whether the database
 
 ## Compose will not start
 
-- **No configuration file**. Run from the repository root on `dev`. Check that `compose.yaml` exists.
+- **No configuration file**. Run from the repository root on `main`. Check that `compose.yaml` exists.
 - **Cannot connect to the daemon**. Start Docker or the Podman machine, then check `docker info` or `podman info`.
 - **Unknown compose command**. Install the Docker Compose plugin or use the standalone `docker-compose` command. Podman needs a Compose provider on the path.
 - **Database unavailable**. The demo exits on completion. Start the [persistent service](docker.md#keep-a-database) and check `docker compose --profile persistent logs db` or `podman compose --profile persistent logs db`. Connect through `compose exec` inside the container.

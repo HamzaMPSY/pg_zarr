@@ -5,7 +5,7 @@ Both engines build the same PostgreSQL 15 image with PostGIS and pg_zarr. Choose
 ## Prepare the checkout
 
 ```sh
-git clone --branch dev https://github.com/HamzaMPSY/pg_zarr.git
+git clone https://github.com/HamzaMPSY/pg_zarr.git
 cd pg_zarr
 ```
 
@@ -47,7 +47,7 @@ docker compose run --rm --build -T demo
 podman compose run --rm --build -T demo
 ```
 
-The demo runs [a SQL script](https://github.com/HamzaMPSY/pg_zarr/blob/dev/examples/demo.sql) on a 60-cell grid. Look for a point value of **111** and a mean of **122** across nine cells. An incorrect result stops the script with an error.
+The demo runs [a SQL script](https://github.com/HamzaMPSY/pg_zarr/blob/main/examples/demo.sql) on a 60-cell grid. Look for a point value of **111** and a mean of **122** across nine cells. An incorrect result stops the script with an error.
 
 The service runs without external networking. It rolls back its work, stops PostgreSQL and removes the temporary database. The engine keeps the image and build cache.
 

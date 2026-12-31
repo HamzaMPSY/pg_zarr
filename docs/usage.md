@@ -761,7 +761,7 @@ region. The batch accepts up to 4,096 polygons, 8 MiB per EWKB, 16 MiB total
 EWKB and 262,144 region/chunk pairs. Both the sum of candidate cells across
 regions and the sum of scanned cells across merged per-chunk windows must fit
 within 10,000,000 cells each. For larger jobs, divide parcels into batches
-of nearby regions. See [the runnable query](https://github.com/HamzaMPSY/pg_zarr/blob/dev/examples/demo.sql).
+of nearby regions. See [the runnable query](https://github.com/HamzaMPSY/pg_zarr/blob/main/examples/demo.sql).
 
 For a successful batch call, `SET LOCAL client_min_messages = debug1` inside
 a transaction exposes one `pg_zarr batch` JSON message. It includes the

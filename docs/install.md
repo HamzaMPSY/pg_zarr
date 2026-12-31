@@ -7,7 +7,7 @@ pg_zarr supports building against PostgreSQL 14 through 18. Use a development in
 ## 1. Get the source
 
 ```sh
-git clone --branch dev https://github.com/HamzaMPSY/pg_zarr.git
+git clone https://github.com/HamzaMPSY/pg_zarr.git
 cd pg_zarr
 ```
 

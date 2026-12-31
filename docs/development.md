@@ -42,15 +42,15 @@ For a quick local check without either endpoint, run `cargo pgrx test pg16 zarr_
 
 ## Source map
 
-- [src/lib.rs](https://github.com/HamzaMPSY/pg_zarr/blob/dev/src/lib.rs) registers the foreign data wrapper at installation.
-- [src/zarr/zarr_fdw.rs](https://github.com/HamzaMPSY/pg_zarr/blob/dev/src/zarr/zarr_fdw.rs) turns PostgreSQL scans into chunk selections and rows.
-- [src/zarr/store.rs](https://github.com/HamzaMPSY/pg_zarr/blob/dev/src/zarr/store.rs) handles storage, ownership checks and request bounds.
-- [src/zarr/spatial/](https://github.com/HamzaMPSY/pg_zarr/tree/dev/src/zarr/spatial/) handles CRS discovery, geometry transforms and spatial sampling.
-- [vendor/](https://github.com/HamzaMPSY/pg_zarr/tree/dev/vendor/) holds the FDW framework and procedural macro sources. See [NOTICE](https://github.com/HamzaMPSY/pg_zarr/blob/dev/NOTICE) before refreshing these crates. The planner, executor and aggregate interfaces contain local changes.
+- [src/lib.rs](https://github.com/HamzaMPSY/pg_zarr/blob/main/src/lib.rs) registers the foreign data wrapper at installation.
+- [src/zarr/zarr_fdw.rs](https://github.com/HamzaMPSY/pg_zarr/blob/main/src/zarr/zarr_fdw.rs) turns PostgreSQL scans into chunk selections and rows.
+- [src/zarr/store.rs](https://github.com/HamzaMPSY/pg_zarr/blob/main/src/zarr/store.rs) handles storage, ownership checks and request bounds.
+- [src/zarr/spatial/](https://github.com/HamzaMPSY/pg_zarr/tree/main/src/zarr/spatial/) handles CRS discovery, geometry transforms and spatial sampling.
+- [vendor/](https://github.com/HamzaMPSY/pg_zarr/tree/main/vendor/) holds the FDW framework and procedural macro sources. See [NOTICE](https://github.com/HamzaMPSY/pg_zarr/blob/main/NOTICE) before refreshing these crates. The planner, executor and aggregate interfaces contain local changes.
 
 ## Check the container image
 
-The [CI template](https://github.com/HamzaMPSY/pg_zarr/blob/dev/ci/demo.yml) runs the following checks. Use `podman compose` with a running Podman engine if you prefer.
+The [CI template](https://github.com/HamzaMPSY/pg_zarr/blob/main/ci/demo.yml) runs the following checks. Use `podman compose` with a running Podman engine if you prefer.
 
 ```sh
 docker compose config --quiet

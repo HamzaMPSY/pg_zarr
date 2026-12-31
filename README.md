@@ -6,10 +6,10 @@ Read a Zarr array as a PostgreSQL table. Use SQL to select a time and place, or 
 
 ## Try it
 
-The examples below live on the development branch. Choose one container command after cloning.
+Clone the repository, then choose the command for your container engine.
 
 ```sh
-git clone --branch dev https://github.com/HamzaMPSY/pg_zarr.git
+git clone https://github.com/HamzaMPSY/pg_zarr.git
 cd pg_zarr
 ```
 

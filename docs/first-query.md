@@ -26,7 +26,7 @@ docker compose --profile persistent exec -T db psql -X -d postgres -f examples/e
 podman compose --profile persistent exec -T db psql -X -d postgres -f examples/earth/remote.sql
 ```
 
-The [script](https://github.com/HamzaMPSY/pg_zarr/blob/dev/examples/earth/remote.sql) prints an execution plan followed by the result in kelvin. Expect **357** cells and a mean near **299.78 K**. It runs the query twice because `EXPLAIN ANALYZE` executes it once. The script rolls back the definitions at the end.
+The [script](https://github.com/HamzaMPSY/pg_zarr/blob/main/examples/earth/remote.sql) prints an execution plan followed by the result in kelvin. Expect **357** cells and a mean near **299.78 K**. It runs the query twice because `EXPLAIN ANALYZE` executes it once. The script rolls back the definitions at the end.
 
 For the S3 client, add `-v use_s3=true` before `-f` in the same command. This uses anonymous S3 requests against Google Cloud Storage's HTTPS endpoint. Both paths access the same objects.
 

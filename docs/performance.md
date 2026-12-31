@@ -1,6 +1,6 @@
 # How many reads does a PostGIS parcel query need?
 
-A query that calls `zarr_zonal_stats` once per parcel repeats coordinate and metadata work. The [batch query](https://github.com/HamzaMPSY/pg_zarr/blob/dev/examples/demo.sql) shares those reads. It groups the polygons by native chunk, so an empty stretch of grid between two parcels does not trigger a data request. PostGIS still tests each polygon separately.
+A query that calls `zarr_zonal_stats` once per parcel repeats coordinate and metadata work. The [batch query](https://github.com/HamzaMPSY/pg_zarr/blob/main/examples/demo.sql) shares those reads. It groups the polygons by native chunk, so an empty stretch of grid between two parcels does not trigger a data request. PostGIS still tests each polygon separately.
 
 ## Reproduce the comparison
 
@@ -11,13 +11,13 @@ python3 benchmarks/parcels.py --delay-ms 5 --runs 5
 python3 benchmarks/parcels.py --delay-ms 5 --runs 5 --scattered
 ```
 
-The [benchmark](https://github.com/HamzaMPSY/pg_zarr/blob/dev/benchmarks/parcels.py) runs an isolated PostgreSQL cluster on a Unix socket and a loopback HTTP server. It copies or generates all input in a temporary directory. Each case uses ten rectangles at time index 1, each covering four cell centers including its boundary. The compressed cache is disabled. One untimed run per query checks request paths, parcel order, valid counts and means against the individual calls. The script fails on repeated batch reads, unexpected chunk sets or a mismatch. It also removes a required coordinate entry from the temporary manifest and checks that the scan fails even though the individual metadata file exists.
+The [benchmark](https://github.com/HamzaMPSY/pg_zarr/blob/main/benchmarks/parcels.py) runs an isolated PostgreSQL cluster on a Unix socket and a loopback HTTP server. It copies or generates all input in a temporary directory. Each case uses ten rectangles at time index 1, each covering four cell centers including its boundary. The compressed cache is disabled. One untimed run per query checks request paths, parcel order, valid counts and means against the individual calls. The script fails on repeated batch reads, unexpected chunk sets or a mismatch. It also removes a required coordinate entry from the temporary manifest and checks that the scan fails even though the individual metadata file exists.
 
 The four SQL shapes use the same data. The envelope query materializes cells in a single bounding rectangle and joins them back to each polygon with `ST_Covers`. The last two use `zarr_zonal_stats_batch` with ordinary metadata or a consolidated v2 snapshot.
 
 ## Filtered aggregate
 
-The [demo](https://github.com/HamzaMPSY/pg_zarr/blob/dev/examples/demo.sql) runs `SELECT count(*), sum(value) FROM demo_temperature WHERE x = 110 AND y = 20`. Before these changes (596a932), the plan reported 36 metadata reads, four coordinate reads and one value read. Checking shared parent groups once brings that to 18 + 4 + 1. A complete snapshot brings it to 1 + 4 + 1.
+The [demo](https://github.com/HamzaMPSY/pg_zarr/blob/main/examples/demo.sql) runs `SELECT count(*), sum(value) FROM demo_temperature WHERE x = 110 AND y = 20`. Before these changes (596a932), the plan reported 36 metadata reads, four coordinate reads and one value read. Checking shared parent groups once brings that to 18 + 4 + 1. A complete snapshot brings it to 1 + 4 + 1.
 
 | Metadata path | Metadata GETs | Total GETs |
 | --- | ---: | ---: |
