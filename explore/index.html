@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Query Zarr arrays on S3, HTTPS or disk from PostgreSQL. Explore PostGIS zonal statistics, chunk selection and SQL on a small offline dataset.">
+  <title>pg_zarr | Query Zarr with PostgreSQL and PostGIS</title>
+  <link rel="icon" href="layers.svg">
+  <link rel="stylesheet" href="style.css">
+  <script defer src="explore.js"></script>
+</head>
+<body>
+  <a class="skip" href="#explore">Skip to the grid</a>
+  <header>
+    <div class="wrap bar">
+      <span class="brand"><img src="layers.svg" width="35" height="35" alt="">pg_zarr</span>
+      <nav aria-label="Project">
+        <a class="docs" href="https://github.com/HamzaMPSY/pg_zarr/blob/main/docs/usage.md">SQL reference</a>
+        <a href="https://github.com/HamzaMPSY/pg_zarr">GitHub ↗</a>
+        <a class="action" href="#start">Run locally</a>
+      </nav>
+    </div>
+  </header>
+  <main>
+    <div class="intro">
+      <div class="wrap">
+        <h1>Query Zarr in PostgreSQL.</h1>
+        <p>Read arrays directly from S3, HTTPS or disk.<br>Calculate polygon statistics with PostGIS.</p>
+      </div>
+    </div>
+    <noscript><p class="wrap">Enable JavaScript for the offline grid or run the demo locally below.</p></noscript>
+    <section id="explore" class="wrap" aria-label="Offline Zarr example" hidden>
+      <section class="map" aria-labelledby="grid-title">
+        <div class="bar">
+          <h2 id="grid-title">Temperature grid</h2>
+          <fieldset>
+            <legend>Time index</legend>
+            <label><input type="radio" name="time" value="0"><span>0</span></label>
+            <label><input type="radio" name="time" value="1" checked><span>1</span></label>
+          </fieldset>
+        </div>
+        <p class="note" id="hint" role="status">Choose opposite corners to draw a parcel. Click, tap or use the arrow keys and Enter.</p>
+        <div class="plot">
+          <div class="y ticks" aria-hidden="true"><span>50</span><span>40</span><span>30</span><span>20</span><span>10</span></div>
+          <div class="matrix">
+            <div id="cells" role="group" aria-label="Select cell centers, EPSG 3857" aria-describedby="hint"></div>
+            <div id="outline" aria-hidden="true"></div>
+          </div>
+          <div class="x ticks" aria-hidden="true"><span>100</span><span>110</span><span>120</span><span>130</span><span>140</span><span>150</span></div>
+        </div>
+        <div class="legend">
+          <span><i class="parcel"></i>Parcel</span>
+          <span><i class="edge"></i>Chunk boundary</span>
+          <span><i class="fill"></i>Fill</span>
+          <span class="crs">EPSG:3857 · m</span>
+        </div>
+        <div class="presets" role="group" aria-label="Parcel controls">
+          <button type="button" id="center">Center</button>
+          <button type="button" id="corner">One chunk</button>
+          <button type="button" id="all">Full grid</button>
+          <button type="button" data-copy="permalink" aria-label="Copy link to this parcel" hidden>Copy link</button>
+        </div>
+        <code id="permalink" hidden></code>
+      </section>
+      <section class="results" aria-labelledby="result-title">
+        <div class="bar">
+          <h2 id="result-title">Zonal statistics</h2>
+          <span class="tag">Offline example</span>
+        </div>
+        <div role="status" aria-atomic="true">
+          <dl>
+            <div><dt>Mean</dt><dd id="mean"></dd></div>
+            <div><dt>Cells</dt><dd id="count"></dd></div>
+            <div><dt>Chunks</dt><dd id="chunks"></dd></div>
+          </dl>
+          <p class="note" id="coverage"></p>
+          <p class="note">Chunk keys <code id="keys"></code></p>
+        </div>
+        <div class="code-block">
+          <div class="bar">
+            <h3>PostGIS query</h3>
+            <button type="button" data-copy="sql">Copy SQL</button>
+          </div>
+          <pre><code id="sql"></code></pre>
+        </div>
+        <p class="note">Your browser uses the raw values in the example grid. PostGIS includes centers on the boundary. Missing chunk <code>0.1.1</code> contributes <code>−7.5</code> per cell. Means are rounded to two decimals.</p>
+      </section>
+    </section>
+    <section id="start" class="wrap">
+      <h2>Run the SQL locally</h2>
+      <p>Clone the repository and start the self-checking PostGIS example with Docker Compose. The first build compiles pg_zarr.</p>
+      <div class="code-block">
+        <div class="bar"><h3>Terminal</h3><button type="button" data-copy="shell" hidden>Copy commands</button></div>
+        <pre><code id="shell">git clone https://github.com/HamzaMPSY/pg_zarr.git
+cd pg_zarr
+docker compose run --rm --build -T demo</code></pre>
+      </div>
+      <p>Using Podman with a Compose provider? Replace the last command with
+        <code>podman compose run --rm --build -T demo</code>.</p>
+      <p>To try your selection, paste the query before <code>ROLLBACK;</code> in
+        <a href="https://github.com/HamzaMPSY/pg_zarr/blob/main/examples/demo.sql">examples/demo.sql</a>
+        and run the Compose command again. The temporary database shuts down after the checks.</p>
+      <p>For multiple parcels, <code>zarr_zonal_stats_batch</code> shares chunk reads between polygons.
+        <a href="https://github.com/HamzaMPSY/pg_zarr/blob/main/docs/performance.md">Compare batch and individual queries ↗</a></p>
+    </section>
+  </main>
+  <footer class="wrap bar">
+    <span>pg_zarr · Apache 2.0</span>
+    <a href="https://github.com/HamzaMPSY/pg_zarr/blob/main/docs/usage.md">Read the SQL reference ↗</a>
+  </footer>
+  <span class="sr-only" id="feedback" role="status"></span>
+</body>
+</html>

@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 540 200" fill="none">
+  <defs>
+    <pattern id="graticule" width="50" height="50" patternUnits="userSpaceOnUse">
+      <path d="M0 50V0H50" stroke="#387a66" opacity=".35"/>
+      <path d="M46 0H50V4M0 46V50H4" stroke="#387a66"/>
+    </pattern>
+    <path id="hill" vector-effect="non-scaling-stroke" d="M-82-25C-57-41-84-73-52-74S-29-43 6-49S40-54 59-37S107-37 114-13S90 5 75 28S38 75 17 65S-9 20-36 27S-98 66-113 44S-101 15-102 1S-100-14-82-25Z"/>
+    <g id="rings" stroke="#347e70" stroke-width=".8">
+      <use xlink:href="#hill" transform="scale(2.4)"/>
+      <use xlink:href="#hill" transform="scale(2.28)"/>
+      <use xlink:href="#hill" transform="scale(2.16)"/>
+      <use xlink:href="#hill" transform="scale(2.04)"/>
+      <use xlink:href="#hill" transform="scale(1.92)"/>
+      <use xlink:href="#hill" transform="scale(1.8)" fill="#aedecb" stroke-width="1.5"/>
+      <use xlink:href="#hill" transform="scale(1.68)"/>
+      <use xlink:href="#hill" transform="scale(1.56)"/>
+      <use xlink:href="#hill" transform="scale(1.44)"/>
+      <use xlink:href="#hill" transform="scale(1.32)"/>
+      <use xlink:href="#hill" transform="scale(1.2)" fill="#85c8ae" stroke-width="1.5"/>
+      <use xlink:href="#hill" transform="scale(1.08)"/>
+      <use xlink:href="#hill" transform="scale(.96)"/>
+      <use xlink:href="#hill" transform="scale(.84)"/>
+      <use xlink:href="#hill" transform="scale(.72)"/>
+      <use xlink:href="#hill" transform="scale(.60)" fill="#549e86" stroke-width="1.5"/>
+      <use xlink:href="#hill" transform="scale(.48)"/>
+      <use xlink:href="#hill" transform="scale(.36)"/>
+      <use xlink:href="#hill" transform="scale(.24)"/>
+    </g>
+  </defs>
+  <use xlink:href="#rings" transform="translate(309 90) rotate(-33) scale(1.35 1.05)"/>
+  <use xlink:href="#rings" transform="translate(551 248) rotate(-18) scale(.83 .78)"/>
+  <path fill="url(#graticule)" d="M0 0H540V200H0z"/>
+  <g stroke="#1f5045" stroke-width="1.5">
+    <path d="M300 32V68M282 50H318M200 142V158M192 150H208"/>
+    <circle cx="300" cy="50" r="7" stroke-width="2" fill="#eafdce"/>
+  </g>
+</svg>

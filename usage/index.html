@@ -1,0 +1,2314 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Query Zarr arrays from PostgreSQL and calculate spatial statistics with PostGIS.">
+      
+      
+      
+        <link rel="canonical" href="https://hamzampsy.github.io/pg_zarr/usage/">
+      
+      
+        <link rel="prev" href="../performance/">
+      
+      
+        <link rel="next" href="../troubleshooting/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.1">
+    
+    
+      
+        <title>SQL, storage and formats - pg_zarr</title>
+      
+    
+    
+      <link rel="stylesheet" href="../assets/stylesheets/main.484c7ddc.min.css">
+      
+        
+        <link rel="stylesheet" href="../assets/stylesheets/palette.ab4e12ef.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+    
+    
+      <link rel="stylesheet" href="../styles.css">
+    
+    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="teal" data-md-color-accent="deep-orange">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#pg_zarr-reference" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href=".." title="pg_zarr" class="md-header__button md-logo" aria-label="pg_zarr" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M10 4v4h4V4zm6 0v4h4V4zm0 6v4h4v-4zm0 6v4h4v-4zm-2 4v-4h-4v4zm-6 0v-4H4v4zm0-6v-4H4v4zm0-6V4H4v4zm2 6h4v-4h-4zM4 2h16a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H4c-1.08 0-2-.9-2-2V4a2 2 0 0 1 2-2"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            pg_zarr
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              SQL, storage and formats
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+    
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href=".." title="pg_zarr" class="md-nav__button md-logo" aria-label="pg_zarr" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M10 4v4h4V4zm6 0v4h4V4zm0 6v4h4v-4zm0 6v4h4v-4zm-2 4v-4h-4v4zm-6 0v-4H4v4zm0-6v-4H4v4zm0-6V4H4v4zm2 6h4v-4h-4zM4 2h16a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H4c-1.08 0-2-.9-2-2V4a2 2 0 0 1 2-2"/></svg>
+
+    </a>
+    pg_zarr
+  </label>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href=".." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    What pg_zarr does
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2" >
+        
+          
+          <label class="md-nav__link" for="__nav_2" id="__nav_2_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Installation
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_2_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Installation
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../install/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Local PostgreSQL
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../docker/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Docker and Podman
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    First queries
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    First queries
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../first-query/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Read weather over HTTPS or S3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../parcels/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Calculate parcel averages
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../connect/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Connect your own array
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4" >
+        
+          
+          <label class="md-nav__link" for="__nav_4" id="__nav_4_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Working with large datasets
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_4">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Working with large datasets
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../earth/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Sentinel and ERA5 examples
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../performance/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Measure chunk reads
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Reference
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Reference
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    SQL, storage and formats
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    SQL, storage and formats
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#enable-the-wrapper" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Enable the wrapper
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#inspect-a-dataset" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Inspect a dataset
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#query-an-array" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Query an array
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Query an array">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#use-a-consolidated-zarr-v2-snapshot" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Use a consolidated Zarr v2 snapshot
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#zarr-v3-subset" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Zarr v3 subset
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#ome-zarr-05-multiscales" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        OME-Zarr 0.5 multiscales
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#sample-a-spatial-point" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Sample a spatial point
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#select-polygon-cells-and-calculate-zonal-statistics" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Select polygon cells and calculate zonal statistics
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Select polygon cells and calculate zonal statistics">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#calculate-statistics-for-many-polygons" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Calculate statistics for many polygons
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#add-a-time-range-to-polygon-queries" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Add a time range to polygon queries
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#decode-time-coordinates-from-attributes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Decode time coordinates from attributes
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#decode-packed-scientific-values" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Decode packed scientific values
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#aggregate-pushdown" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Aggregate pushdown
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#current-limitations" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Current limitations
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../troubleshooting/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Troubleshooting
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../development/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Build and test
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="https://github.com/HamzaMPSY/pg_zarr/tree/main" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Source on GitHub
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#enable-the-wrapper" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Enable the wrapper
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#inspect-a-dataset" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Inspect a dataset
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#query-an-array" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Query an array
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Query an array">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#use-a-consolidated-zarr-v2-snapshot" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Use a consolidated Zarr v2 snapshot
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#zarr-v3-subset" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Zarr v3 subset
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#ome-zarr-05-multiscales" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        OME-Zarr 0.5 multiscales
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#sample-a-spatial-point" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Sample a spatial point
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#select-polygon-cells-and-calculate-zonal-statistics" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Select polygon cells and calculate zonal statistics
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Select polygon cells and calculate zonal statistics">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#calculate-statistics-for-many-polygons" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Calculate statistics for many polygons
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#add-a-time-range-to-polygon-queries" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Add a time range to polygon queries
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#decode-time-coordinates-from-attributes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Decode time coordinates from attributes
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#decode-packed-scientific-values" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Decode packed scientific values
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#aggregate-pushdown" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Aggregate pushdown
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#current-limitations" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Current limitations
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+
+<h1 id="pg_zarr-reference">pg_zarr reference<a class="headerlink" href="#pg_zarr-reference" title="Permanent link">&para;</a></h1>
+<p><code>pg_zarr</code> provides read-only access to Zarr v2 arrays and a core subset
+of Zarr v3 arrays in S3-compatible object storage, trusted anonymous HTTP(S)
+object stores, or a secured local filesystem directory. A scan reads one
+rank-1 through rank-64 value array whose named dimensions resolve to sibling
+coordinate arrays.</p>
+<p>For a working example, start with the <a href="../first-query/">weather query</a> or
+<a href="../parcels/">parcel tutorial</a>. Use this page to check a specific option or limit.</p>
+<table>
+<thead>
+<tr>
+<th>Task</th>
+<th>See</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Set up storage and credentials</td>
+<td><a href="#enable-the-wrapper">Server options</a></td>
+</tr>
+<tr>
+<td>Find arrays and match SQL types</td>
+<td><a href="#inspect-a-dataset">Inspection</a> and <a href="#query-an-array">foreign tables</a></td>
+</tr>
+<tr>
+<td>Choose a time, level or band</td>
+<td><a href="#query-an-array">Dimension selectors</a></td>
+</tr>
+<tr>
+<td>Work with shards or microscopy data</td>
+<td><a href="#zarr-v3-subset">Zarr v3</a> and <a href="#ome-zarr-05-multiscales">OME-Zarr</a></td>
+</tr>
+<tr>
+<td>Sample a point or area</td>
+<td><a href="#sample-a-spatial-point">Points</a>, <a href="#select-polygon-cells-and-calculate-zonal-statistics">polygons</a> and <a href="#calculate-statistics-for-many-polygons">batches</a></td>
+</tr>
+<tr>
+<td>Interpret scientific values</td>
+<td><a href="#decode-time-coordinates-from-attributes">Time</a> and <a href="#decode-packed-scientific-values">packing and missing data</a></td>
+</tr>
+<tr>
+<td>Check query behavior</td>
+<td><a href="#aggregate-pushdown">Aggregates</a> and <a href="#current-limitations">limitations</a></td>
+</tr>
+</tbody>
+</table>
+<h2 id="enable-the-wrapper">Enable the wrapper<a class="headerlink" href="#enable-the-wrapper" title="Permanent link">&para;</a></h2>
+<div class="highlight"><pre><span></span><code><span class="k">create</span><span class="w"> </span><span class="n">extension</span><span class="w"> </span><span class="k">if</span><span class="w"> </span><span class="k">not</span><span class="w"> </span><span class="k">exists</span><span class="w"> </span><span class="n">pg_zarr</span><span class="p">;</span>
+</code></pre></div>
+<p>The extension registers <code>zarr_fdw</code> automatically. A PostgreSQL superuser must
+configure and own each foreign server, including S3 servers. Use a dedicated
+server for each dataset root. Grant readers <code>SELECT</code> on specific tables.
+Grant <code>USAGE</code> on the foreign server only to roles that may access its dataset,
+including through metadata inspection or newly created foreign tables.</p>
+<p>Create a server for the root of one Zarr store:</p>
+<div class="highlight"><pre><span></span><code><span class="k">create</span><span class="w"> </span><span class="n">server</span><span class="w"> </span><span class="n">public_zarr_server</span>
+<span class="w">  </span><span class="k">foreign</span><span class="w"> </span><span class="k">data</span><span class="w"> </span><span class="n">wrapper</span><span class="w"> </span><span class="n">zarr_fdw</span>
+<span class="w">  </span><span class="k">options</span><span class="w"> </span><span class="p">(</span>
+<span class="w">    </span><span class="n">store_url</span><span class="w"> </span><span class="s1">'s3://example-bucket/datasets/climate.zarr'</span><span class="p">,</span>
+<span class="w">    </span><span class="n">aws_region</span><span class="w"> </span><span class="s1">'us-east-1'</span><span class="p">,</span>
+<span class="w">    </span><span class="n">anonymous</span><span class="w"> </span><span class="s1">'true'</span>
+<span class="w">  </span><span class="p">);</span>
+</code></pre></div>
+<p>For S3-compatible services such as MinIO, also set <code>endpoint_url</code> and, when
+required, <code>path_style_url 'true'</code>. Authentication can use the AWS provider
+chain, <code>anonymous 'true'</code>, a complete direct key pair, or a complete Vault key
+pair. Authentication modes cannot be combined. Vault mode requires a
+compatible <code>vault.decrypted_secrets</code> view. Prefer short-lived credentials from
+a least-privilege provider chain. Direct keys are visible in foreign server
+options and can appear in SQL logs and dumps.</p>
+<p>On macOS the S3 client uses the PostgreSQL process's <code>SSL_CERT_FILE</code> PEM
+bundle, defaulting to <code>/etc/ssl/cert.pem</code>. This avoids loading the macOS
+Keychain inside a forked database backend. Include any required private
+certificate authorities in the configured bundle.</p>
+<p>An absolute local directory can be used without copying the dataset into
+object storage:</p>
+<div class="highlight"><pre><span></span><code><span class="k">create</span><span class="w"> </span><span class="n">server</span><span class="w"> </span><span class="n">local_zarr_server</span>
+<span class="w">  </span><span class="k">foreign</span><span class="w"> </span><span class="k">data</span><span class="w"> </span><span class="n">wrapper</span><span class="w"> </span><span class="n">zarr_fdw</span>
+<span class="w">  </span><span class="k">options</span><span class="w"> </span><span class="p">(</span>
+<span class="w">    </span><span class="n">store_url</span><span class="w"> </span><span class="s1">'file:///srv/zarr/climate.zarr'</span>
+<span class="w">  </span><span class="p">);</span>
+</code></pre></div>
+<p>Local URLs must have the exact <code>file:///absolute/path</code> form, without a host,
+userinfo, query, or fragment. S3 authentication, endpoint, region, and
+path-style options cannot be used with a local store. Creating or altering a
+local Zarr server requires a PostgreSQL superuser, and the foreign server must
+remain owned by a superuser at execution time. A superuser can grant <code>USAGE</code>
+on a fixed server and <code>SELECT</code> on its foreign tables to other roles.</p>
+<p>The configured local root and its contents must be administered outside
+PostgreSQL and must not be writable by untrusted operating-system users. Reads
+reject traversal and symbolic links that escape the configured root;
+directory discovery does not follow symbolic-link entries, and final Zarr
+objects must be regular files. Missing regular object paths retain normal Zarr
+fill-value behavior; permission, file-type, containment, and mutation failures
+are errors rather than missing chunks. Errors identify store-relative object
+keys without exposing the ambient filesystem root.</p>
+<p>A trusted server that exposes Zarr objects as ordinary anonymous HTTPS <code>GET</code>
+requests can be used directly:</p>
+<div class="highlight"><pre><span></span><code><span class="k">create</span><span class="w"> </span><span class="n">server</span><span class="w"> </span><span class="n">https_zarr_server</span>
+<span class="w">  </span><span class="k">foreign</span><span class="w"> </span><span class="k">data</span><span class="w"> </span><span class="n">wrapper</span><span class="w"> </span><span class="n">zarr_fdw</span>
+<span class="w">  </span><span class="k">options</span><span class="w"> </span><span class="p">(</span>
+<span class="w">    </span><span class="n">store_url</span><span class="w"> </span><span class="s1">'https://datasets.example.org/climate.zarr'</span>
+<span class="w">  </span><span class="p">);</span>
+</code></pre></div>
+<p>HTTP(S) store URLs require a host and may contain a port and path, but not
+userinfo, credentials, a query, or a fragment. S3 authentication, endpoint,
+region, and path-style options cannot be used. The backend does not send
+authorization headers or cookies, follow redirects, use ambient HTTP proxies,
+retry requests, or transparently decode HTTP content encodings. Requests use
+<code>Accept-Encoding: identity</code>, and any non-identity response encoding is an
+error. Creating or altering an HTTP(S) Zarr server requires a PostgreSQL
+superuser, and its foreign-server owner must remain a superuser. Grant fixed
+servers to readers with PostgreSQL <code>USAGE</code> and <code>SELECT</code> privileges.</p>
+<p>HTTPS is required by default and uses normal certificate and hostname
+verification. Plain HTTP is unencrypted and must be enabled explicitly only
+for a trusted network or local test server:</p>
+<div class="highlight"><pre><span></span><code><span class="k">create</span><span class="w"> </span><span class="n">server</span><span class="w"> </span><span class="n">insecure_test_zarr_server</span>
+<span class="w">  </span><span class="k">foreign</span><span class="w"> </span><span class="k">data</span><span class="w"> </span><span class="n">wrapper</span><span class="w"> </span><span class="n">zarr_fdw</span>
+<span class="w">  </span><span class="k">options</span><span class="w"> </span><span class="p">(</span>
+<span class="w">    </span><span class="n">store_url</span><span class="w"> </span><span class="s1">'http://127.0.0.1:8787/climate.zarr'</span><span class="p">,</span>
+<span class="w">    </span><span class="n">allow_insecure_http</span><span class="w"> </span><span class="s1">'true'</span>
+<span class="w">  </span><span class="p">);</span>
+</code></pre></div>
+<p>An HTTP object server must return <code>200</code> for a complete object and <code>404</code> only
+when that object is absent. Missing chunks then retain normal Zarr fill-value
+behavior; redirects and every other status are errors. Indexed Zarr v3 shards
+additionally require single byte-range <code>GET</code> support with exact <code>206</code>,
+<code>Content-Range</code>, an exact <code>Content-Length</code> when that header is present, and a
+quoted strong <code>ETag</code>. Payload ranges use <code>If-Match</code>; a missing, changed, or
+unsatisfiable conditioned object fails instead of combining two shard
+generations. Responses remain bounded when <code>Content-Length</code> is absent, and
+PostgreSQL cancellation is polled while awaiting headers and body chunks.</p>
+<p>Chunk execution is bounded by three optional server settings:</p>
+<table>
+<thead>
+<tr>
+<th>Option</th>
+<th style="text-align: right;">Default</th>
+<th style="text-align: right;">Range</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>max_concurrent_reads</code></td>
+<td style="text-align: right;"><code>4</code></td>
+<td style="text-align: right;"><code>1</code>–<code>32</code></td>
+</tr>
+<tr>
+<td><code>max_inflight_bytes</code></td>
+<td style="text-align: right;"><code>269484036</code></td>
+<td style="text-align: right;">1 MiB–1 GiB</td>
+</tr>
+<tr>
+<td><code>compressed_cache_bytes</code></td>
+<td style="text-align: right;"><code>67108864</code></td>
+<td style="text-align: right;"><code>0</code>–1 GiB; <code>0</code> disables caching</td>
+</tr>
+</tbody>
+</table>
+<p>Reads are prefetched in deterministic chunk order without background tasks.
+S3 and HTTP(S) use the configured read concurrency; local stores use one
+effective read at a time while retaining the same byte and cache limits.
+For a remote store, pg_zarr can check the format markers of one node
+concurrently. For example, it can request both <code>.zarray</code> and <code>zarr.json</code> while
+still rejecting an array that has both. The same request and byte limits apply
+to these checks and to concurrent reads of direct coordinate chunks. Decoding
+follows coordinate order.
+The compressed cache belongs to one query execution, so bytes never cross
+roles, credentials, server changes, or queries. A rescan within the same query
+can reuse cached chunks.
+For sharded arrays, that same byte budget is divided between decoded shard
+indexes and encoded inner-payload ranges; sharding does not add a second
+unbounded cache.</p>
+<p>S3 inspection requires <code>s3:ListBucket</code> and <code>s3:GetObject</code>, while scanning
+requires <code>s3:GetObject</code>. Local inspection and scans require the PostgreSQL
+operating-system account to traverse the configured directory and read the
+required metadata and chunk files. HTTP(S) supports exact-object scans,
+including explicit OME multiscale selection, but not hierarchy listing;
+<code>zarr_inspect</code> and <code>zarr_multiscales</code> therefore reject HTTP(S) servers before
+making an object request.</p>
+<h2 id="inspect-a-dataset">Inspect a dataset<a class="headerlink" href="#inspect-a-dataset" title="Permanent link">&para;</a></h2>
+<p>Use <code>zarr_inspect</code> before defining a foreign table:</p>
+<div class="highlight"><pre><span></span><code><span class="k">select</span><span class="w"> </span><span class="n">path</span><span class="p">,</span>
+<span class="w">       </span><span class="n">kind</span><span class="p">,</span>
+<span class="w">       </span><span class="k">variable</span><span class="p">,</span>
+<span class="w">       </span><span class="n">dimensions</span><span class="p">,</span>
+<span class="w">       </span><span class="n">shape</span><span class="p">,</span>
+<span class="w">       </span><span class="n">chunks</span><span class="p">,</span>
+<span class="w">       </span><span class="n">dtype</span><span class="p">,</span>
+<span class="w">       </span><span class="n">units</span><span class="p">,</span>
+<span class="w">       </span><span class="n">calendar</span>
+<span class="k">from</span><span class="w"> </span><span class="n">zarr_inspect</span><span class="p">(</span><span class="s1">'public_zarr_server'</span><span class="p">)</span>
+<span class="k">order</span><span class="w"> </span><span class="k">by</span><span class="w"> </span><span class="n">path</span><span class="p">;</span>
+</code></pre></div>
+<p>The caller must have <code>USAGE</code> on the foreign server. Inspection traverses the
+group hierarchy and reads only v2 <code>.zgroup</code>, <code>.zarray</code>, and <code>.zattrs</code> objects or
+v3 <code>zarr.json</code> objects; it does not read or decode chunk objects. Zarr v3 groups
+must be explicit. A node that contains both v2 and v3 metadata is rejected
+rather than interpreted using an arbitrary precedence rule.</p>
+<p>The function returns these fields:</p>
+<table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>path</code></td>
+<td>Path relative to the configured Zarr root; <code>/</code> is the root node</td>
+</tr>
+<tr>
+<td><code>kind</code></td>
+<td><code>group</code> or <code>array</code></td>
+</tr>
+<tr>
+<td><code>group_path</code></td>
+<td>Parent group for a non-root node</td>
+</tr>
+<tr>
+<td><code>variable</code></td>
+<td>Array name; <code>NULL</code> for groups</td>
+</tr>
+<tr>
+<td><code>zarr_format</code></td>
+<td>Format version recorded by <code>.zgroup</code>, <code>.zarray</code>, or <code>zarr.json</code></td>
+</tr>
+<tr>
+<td><code>shape</code>, <code>chunks</code></td>
+<td>Raw JSON arrays, preserving the metadata integer range</td>
+</tr>
+<tr>
+<td><code>dimensions</code></td>
+<td>Named dimensions from v2 xarray <code>_ARRAY_DIMENSIONS</code> or v3 <code>dimension_names</code></td>
+</tr>
+<tr>
+<td><code>dtype</code></td>
+<td>Native v2 NumPy dtype string or v3 data-type identifier</td>
+</tr>
+<tr>
+<td><code>codecs</code></td>
+<td>Native v2 <code>{filters, compressor}</code> object or v3 ordered codec array</td>
+</tr>
+<tr>
+<td><code>fill_value</code></td>
+<td>Raw v2 or v3 fill value</td>
+</tr>
+<tr>
+<td><code>units</code>, <code>calendar</code></td>
+<td>Common scientific attributes when they are strings</td>
+</tr>
+<tr>
+<td><code>scale_factor</code>, <code>add_offset</code></td>
+<td>Finite numeric scientific attributes</td>
+</tr>
+<tr>
+<td><code>crs</code></td>
+<td>Best-effort CRS metadata from direct <code>crs</code>, <code>spatial_ref</code>, or <code>crs_wkt</code>, or from a resolved sibling <code>grid_mapping</code> reference</td>
+</tr>
+<tr>
+<td><code>attributes</code></td>
+<td>Complete v2 <code>.zattrs</code> object or v3 <code>attributes</code> object</td>
+</tr>
+<tr>
+<td><code>warnings</code></td>
+<td>Non-fatal metadata issues, such as malformed named dimensions</td>
+</tr>
+</tbody>
+</table>
+<p>The inspection surface exposes scientific metadata. Scans can opt into the
+CF-style value and time-coordinate decoding described below; physical-unit and
+CRS transformations are not applied yet. The complete <code>attributes</code> value remains
+authoritative because scientific metadata conventions vary between datasets.</p>
+<p>For CRS metadata, <code>zarr_inspect</code> keeps the raw node attributes in <code>attributes</code>
+and fills <code>crs</code> as a convenience projection. Direct CRS metadata on
+the current node wins in this order: <code>crs</code>, <code>spatial_ref</code>, then <code>crs_wkt</code>. If an
+array has no direct CRS metadata but has a simple <code>grid_mapping</code> string, the
+inspector attempts to resolve that name to a sibling array in the same group and
+uses the sibling's direct CRS value. If that reference cannot be resolved, the
+raw <code>grid_mapping</code> value remains visible in <code>crs</code> and a warning is emitted.
+CRS strings, WKT, EPSG labels, and GeoTransform attributes remain visible as
+metadata. Ordinary foreign-table scans do not assign SRIDs, transform
+coordinates, or accept PostGIS predicates. The point-sampling function below
+uses supported EPSG metadata from the selected array's resolved grid mapping.</p>
+<h2 id="query-an-array">Query an array<a class="headerlink" href="#query-an-array" title="Permanent link">&para;</a></h2>
+<p>After inspection, define a foreign table using PostgreSQL types that match the
+array dtype:</p>
+<div class="highlight"><pre><span></span><code><span class="k">create</span><span class="w"> </span><span class="k">foreign</span><span class="w"> </span><span class="k">table</span><span class="w"> </span><span class="n">climate_temperature</span><span class="w"> </span><span class="p">(</span>
+<span class="w">  </span><span class="k">time</span><span class="w"> </span><span class="n">timestamptz</span><span class="p">,</span>
+<span class="w">  </span><span class="n">y</span><span class="w"> </span><span class="n">double</span><span class="w"> </span><span class="k">precision</span><span class="p">,</span>
+<span class="w">  </span><span class="n">x</span><span class="w"> </span><span class="n">double</span><span class="w"> </span><span class="k">precision</span><span class="p">,</span>
+<span class="w">  </span><span class="n">temperature</span><span class="w"> </span><span class="nb">real</span>
+<span class="p">)</span>
+<span class="n">server</span><span class="w"> </span><span class="n">public_zarr_server</span>
+<span class="k">options</span><span class="w"> </span><span class="p">(</span>
+<span class="w">  </span><span class="n">array_group</span><span class="w"> </span><span class="s1">'climate/temperature'</span><span class="p">,</span>
+<span class="w">  </span><span class="n">time_unit</span><span class="w"> </span><span class="s1">'seconds'</span><span class="p">,</span>
+<span class="w">  </span><span class="n">time_origin</span><span class="w"> </span><span class="s1">'unix'</span>
+<span class="p">);</span>
+
+<span class="k">select</span><span class="w"> </span><span class="k">time</span><span class="p">,</span><span class="w"> </span><span class="n">y</span><span class="p">,</span><span class="w"> </span><span class="n">x</span><span class="p">,</span><span class="w"> </span><span class="n">temperature</span>
+<span class="k">from</span><span class="w"> </span><span class="n">climate_temperature</span>
+<span class="k">where</span><span class="w"> </span><span class="k">time</span><span class="w"> </span><span class="o">&gt;=</span><span class="w"> </span><span class="n">timestamptz</span><span class="w"> </span><span class="s1">'2025-01-01 00:00:00+00'</span>
+<span class="w">  </span><span class="k">and</span><span class="w"> </span><span class="k">time</span><span class="w"> </span><span class="o">&lt;</span><span class="w">  </span><span class="n">timestamptz</span><span class="w"> </span><span class="s1">'2025-01-02 00:00:00+00'</span>
+<span class="w">  </span><span class="k">and</span><span class="w"> </span><span class="n">y</span><span class="w"> </span><span class="k">between</span><span class="w"> </span><span class="mi">30</span><span class="w"> </span><span class="k">and</span><span class="w"> </span><span class="mi">31</span>
+<span class="w">  </span><span class="k">and</span><span class="w"> </span><span class="n">x</span><span class="w"> </span><span class="k">between</span><span class="w"> </span><span class="o">-</span><span class="mi">8</span><span class="w"> </span><span class="k">and</span><span class="w"> </span><span class="o">-</span><span class="mi">7</span><span class="p">;</span>
+</code></pre></div>
+<p>Chunk indexes are generated lazily in C order. Their memory is proportional to
+array rank rather than the number of selected chunks. PostgreSQL <code>LIMIT</code> can
+therefore stop later chunk requests naturally, but it does not bypass metadata
+reads or the bounded coordinate vectors required for projection and pruning.</p>
+<p><code>EXPLAIN ANALYZE</code> reports actual shape/chunk selection, request and byte counts,
+cache activity, synthesized fill bytes, decoded cells, tuple counts, timings,
+and aggregate mode. Plain <code>EXPLAIN</code> remains network-free, so runtime metadata is
+not fabricated or fetched during planning. Chunk-statistic pruning is reported
+as disabled until the separately validated statistics catalog is implemented.
+The query-local EXPLAIN counters include work initiated before an early <code>LIMIT</code>.
+Errors and cancellations clean up queued reads safely but do not return an
+<code>EXPLAIN ANALYZE</code> plan. Scans keep these counters in memory and do not write to a statistics table.</p>
+<p>The selected value array must have one unique, safe name for every array
+dimension, in array order: v2 uses the xarray <code>_ARRAY_DIMENSIONS</code> attribute and
+v3 uses native <code>dimension_names</code>. If a v3 array also carries the legacy xarray
+attribute, the two declarations must match exactly. Each name must resolve to a
+same-group, same-name coordinate array in the same Zarr format whose shape is
+one dimensional and whose length matches the value-array extent. If a
+coordinate array declares native or legacy dimension names, it must contain
+only its own name. Missing or malformed dimension metadata fails instead of
+falling back to an inferred <code>[y, x]</code> or <code>[time, y, x]</code> layout.</p>
+<p>Dimension names are preserved for PostgreSQL column matching. Coordinate
+metadata can classify dimensions as spatial X/Y, latitude/longitude, vertical,
+time, band, channel, or unknown; roles do not rename dimensions. Recognized
+<code>standard_name</code>, <code>axis</code>, and unambiguous units take precedence over conservative
+name aliases. Incompatible recognized signals fail instead of being guessed.
+Names such as <code>depth</code>, <code>height</code>, <code>altitude</code>, <code>level</code>, <code>lev</code>, and <code>z</code> are vertical
+aliases, while band and channel remain distinct roles.</p>
+<p>Supported v2 value mappings are <code>|u1</code> to <code>smallint</code>, <code>&lt;u2</code> to <code>integer</code>,
+<code>&lt;f4</code> to <code>real</code>, <code>&lt;f8</code> to <code>double precision</code>,
+<code>|i1</code>/<code>&lt;i1</code> to PostgreSQL internal <code>"char"</code>, <code>&lt;i2</code> to <code>smallint</code>, <code>&lt;i4</code> to
+<code>integer</code>, and <code>&lt;i8</code> to <code>bigint</code>. Unsigned v2 values widen to preserve 255 and 65,535. Supported v3 identifiers
+are <code>float32</code>, <code>float64</code>, <code>int8</code>, <code>int16</code>, <code>int32</code>, and <code>int64</code>. A coordinate
+classified as time must be declared <code>timestamptz</code>; every other currently
+supported numeric coordinate must be <code>double precision</code>. Dimension columns do
+not need to be projected. The wrapper reads coordinate metadata for every
+dimension but downloads coordinate chunk values only for dimensions used by
+the query target or restrictions.</p>
+<p>Foreign tables can persist restrictions on any named numeric dimension with
+<code>dimension_selectors</code>. The option is a JSON object whose keys are exact,
+case-sensitive dimension names. Each dimension must use exactly one of these
+forms:</p>
+<ul>
+<li><code>{"index": n}</code> selects one zero-based physical index.</li>
+<li><code>{"indices": [n, ...]}</code> selects a nonempty unique list of zero-based indexes.</li>
+<li><code>{"index_range": {"start": n, "stop": n}}</code> selects the half-open physical
+  index range <code>[start, stop)</code>.</li>
+<li><code>{"value": x}</code> selects one raw numeric coordinate value.</li>
+<li><code>{"values": [x, ...]}</code> selects a nonempty unique list of finite raw numeric
+  coordinate values.</li>
+<li><code>{"value_range": {"min": x, "max": x}}</code> selects the closed raw coordinate
+  range <code>[min, max]</code>.</li>
+</ul>
+<div class="highlight"><pre><span></span><code><span class="k">create</span><span class="w"> </span><span class="k">foreign</span><span class="w"> </span><span class="k">table</span><span class="w"> </span><span class="n">temperature_850hpa</span><span class="w"> </span><span class="p">(</span>
+<span class="w">  </span><span class="k">time</span><span class="w"> </span><span class="n">timestamptz</span><span class="p">,</span>
+<span class="w">  </span><span class="n">y</span><span class="w"> </span><span class="n">double</span><span class="w"> </span><span class="k">precision</span><span class="p">,</span>
+<span class="w">  </span><span class="n">x</span><span class="w"> </span><span class="n">double</span><span class="w"> </span><span class="k">precision</span><span class="p">,</span>
+<span class="w">  </span><span class="n">temperature</span><span class="w"> </span><span class="nb">real</span>
+<span class="p">)</span>
+<span class="n">server</span><span class="w"> </span><span class="n">public_zarr_server</span>
+<span class="k">options</span><span class="w"> </span><span class="p">(</span>
+<span class="w">  </span><span class="n">array_group</span><span class="w"> </span><span class="s1">'climate/temperature'</span><span class="p">,</span>
+<span class="w">  </span><span class="n">time_from_attrs</span><span class="w"> </span><span class="s1">'true'</span><span class="p">,</span>
+<span class="w">  </span><span class="n">dimension_selectors</span><span class="w"> </span><span class="s1">'{"level":{"value":850},"ensemble":{"index":0}}'</span>
+<span class="p">);</span>
+</code></pre></div>
+<p>An index selector alone needs no coordinate values. Projecting that coordinate
+or using a value filter can still require them. Value selectors compare
+exactly in the stored numeric coordinate domain and load only the required
+coordinate vectors; they are not decoded as timestamps, strings, or CF-packed
+values. List inputs are unordered API constraints, not output ordering hints:
+rows are emitted in the array's native C order. Duplicate coordinate values
+select every matching native index, while an unmatched value produces an empty
+scan without data-chunk requests. Selector lists are bounded to 4096 members;
+documents are limited to 64 KiB and 64 dimensions.</p>
+<p>Selectors are always combined with SQL predicates using <code>AND</code>; they never
+override a <code>WHERE</code> clause. String coordinates such as Sentinel band names
+remain deferred. Spatial sampling and reduction functions require their
+explicit selector-aware overloads to use selector-bearing tables. For those
+spatial overloads, operation-owned X/Y dimensions, plus Time for by-time
+operations, cannot be selected through <code>dimension_selectors</code>; every auxiliary
+dimension must resolve to zero or one exact index.</p>
+<h3 id="use-a-consolidated-zarr-v2-snapshot">Use a consolidated Zarr v2 snapshot<a class="headerlink" href="#use-a-consolidated-zarr-v2-snapshot" title="Permanent link">&para;</a></h3>
+<p>For an immutable store with a complete, matching root <code>.zmetadata</code>, enable
+consolidated reads on an ordinary v2 foreign table.</p>
+<div class="highlight"><pre><span></span><code><span class="k">ALTER</span><span class="w"> </span><span class="k">FOREIGN</span><span class="w"> </span><span class="k">TABLE</span><span class="w"> </span><span class="n">temperature</span><span class="w"> </span><span class="k">OPTIONS</span><span class="w"> </span><span class="p">(</span><span class="k">ADD</span><span class="w"> </span><span class="n">consolidated_v2</span><span class="w"> </span><span class="s1">'true'</span><span class="p">);</span>
+<span class="k">EXPLAIN</span><span class="w"> </span><span class="p">(</span><span class="k">ANALYZE</span><span class="p">,</span><span class="w"> </span><span class="n">COSTS</span><span class="w"> </span><span class="k">OFF</span><span class="p">)</span>
+<span class="k">SELECT</span><span class="w"> </span><span class="k">count</span><span class="p">(</span><span class="o">*</span><span class="p">),</span><span class="w"> </span><span class="k">sum</span><span class="p">(</span><span class="n">value</span><span class="p">)</span><span class="w"> </span><span class="k">FROM</span><span class="w"> </span><span class="n">temperature</span><span class="w"> </span><span class="k">WHERE</span><span class="w"> </span><span class="n">x</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">110</span><span class="w"> </span><span class="k">AND</span><span class="w"> </span><span class="n">y</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">20</span><span class="p">;</span>
+<span class="k">ALTER</span><span class="w"> </span><span class="k">FOREIGN</span><span class="w"> </span><span class="k">TABLE</span><span class="w"> </span><span class="n">temperature</span><span class="w"> </span><span class="k">OPTIONS</span><span class="w"> </span><span class="p">(</span><span class="k">DROP</span><span class="w"> </span><span class="n">consolidated_v2</span><span class="p">);</span>
+</code></pre></div>
+<p>The default is <code>false</code>. When enabled, the scan reads one format-1 JSON object
+of at most 1 MiB. Its <code>metadata</code> map must contain only v2 <code>.zgroup</code>, <code>.zarray</code>
+and <code>.zattrs</code> documents at safe, distinct paths. The scan uses that map for
+the value array, ancestors, coordinates, attributes and spatial CRS. Absent
+optional attributes stay absent. Missing required metadata, ambiguous nodes
+or an unreadable manifest fail the query. The scan never checks loose files
+for updates or falls back to them. Coordinate and value chunks still come
+from the store. Publish chunks and metadata together under a versioned path.
+A stale manifest can silently give incorrect results.</p>
+<p><code>EXPLAIN ANALYZE</code> shows <code>Zarr Metadata Source</code> and the actual metadata GET
+count. This option does not change inspection functions or enable consolidated
+v3 or OME multiscale selection. <a href="../performance/">Measure the tradeoff</a> before
+enabling it for a store with many unrelated arrays.</p>
+<h3 id="zarr-v3-subset">Zarr v3 subset<a class="headerlink" href="#zarr-v3-subset" title="Permanent link">&para;</a></h3>
+<p>Zarr v3 arrays must use a regular chunk grid and a validated codec pipeline.
+The supported order is an optional core <code>transpose</code> codec, exactly one core
+<code>bytes</code> codec, at most one <code>gzip</code>, <code>blosc</code>, or <code>zstd</code> codec, and an optional core
+<code>crc32c</code> codec. A transpose must declare one rank-matched permutation, gzip
+levels range from 0 through 9, and CRC32C uses its four-byte little-endian
+trailer. Codec stages cannot be duplicated or reordered. Multi-byte values
+must declare little-endian byte order in the <code>bytes</code> codec.</p>
+<p>Zarr v2 Blosc reads support Zstandard, including bitshuffled unsigned
+pixels from the EOPF Sentinel example. The v3 Blosc codec accepts <code>blosclz</code>, <code>lz4</code>, and <code>lz4hc</code> cnames,
+compression levels from 0 through 9, <code>noshuffle</code>, <code>shuffle</code>, or <code>bitshuffle</code>,
+and a non-negative <code>blocksize</code>. A positive <code>typesize</code> is required for byte or
+bit shuffle and optional for <code>noshuffle</code>. The spec-defined <code>zstd</code>, <code>snappy</code>,
+and <code>zlib</code> Blosc cnames are rejected by the v3 metadata validator before
+any chunk read. This is independent of the supported Zarr v3 <code>zstd</code>
+codec.</p>
+<p>The v3 Zstandard codec requires a compression <code>level</code> from -131072 through 22
+and accepts the optional boolean <code>checksum</code> setting, which defaults to <code>false</code>.
+Each object must contain
+exactly one ordinary Zstandard frame. Its checksum flag must match the codec
+metadata, and a present frame-content size must match the logical decoded chunk
+size; an omitted content size is allowed. Frames advertising a dictionary ID
+are rejected; decoding with dictionaries is unsupported. Skippable frames,
+concatenated frames, and trailing bytes are also rejected. Decoder windows are
+limited to 8 MiB in addition to the general decoded-chunk limit.</p>
+<p>Decoding applies the declared stages in reverse, validates a CRC32C trailer
+before decompressing the preceding gzip, Blosc, or Zstandard stream, and
+restores transposed chunks to the executor's row-major representation. Blosc's
+fixed header, declared compressed and uncompressed lengths, and trailing bytes
+are validated before decompression. Zstandard frame checksums are verified by
+the decoder when enabled. Encoded reads and every decoded intermediate are
+bounded from the declared chunk shape; corrupt, truncated, or over-expanding
+payloads fail instead of returning partial values.</p>
+<p>The core <code>default</code> chunk-key encoding and the compatibility <code>v2</code> chunk-key
+encoding are supported with their defined <code>.</code> or <code>/</code> separators; default
+encoding uses keys beneath the <code>c</code> prefix. Missing chunks use the required v3
+<code>fill_value</code> without running the codec pipeline and otherwise follow the same
+scan, filter, CF decoding, aggregate-pushdown, resource-bound, and cancellation
+behavior as v2 arrays.</p>
+<p>A top-level <code>sharding_indexed</code> codec is also supported without outer wrapper
+codecs. Its regular outer chunk grid defines shard objects, while its positive
+inner <code>chunk_shape</code> must exactly divide every outer shard extent. Inner chunks
+use the same bounded <code>transpose</code>/<code>bytes</code>/<code>gzip-or-blosc-or-zstd</code>/<code>crc32c</code>
+subset described above.
+The fixed-size shard index uses little-endian <code>uint64</code> offset/length pairs,
+optionally followed by CRC32C, and may be stored at the start or end of the
+shard. Whole-object absence and the required all-<code>uint64::MAX</code> index sentinel
+both synthesize the array fill value. Inner payload order is not assumed; each
+read follows the offset and length stored in the decoded index.</p>
+<p>Sharded S3 scans read only the fixed index prefix or suffix and the exact byte
+ranges for selected inner chunks; they never fall back to downloading a whole
+shard. Decoded indexes and encoded inner ranges are cached only for the current
+query and retain the existing concurrency, inflight-byte, cancellation, and
+rescan rules. Range responses, index checksums, sentinels, offset arithmetic,
+object bounds, and overlap with the index region are validated before decode.
+<code>EXPLAIN ANALYZE</code> distinguishes the outer shard and inner logical chunk shapes,
+index location, index and payload range requests, bytes, and cache activity.</p>
+<p>This subset intentionally excludes outer codecs around sharding, nested
+sharding, variable-size index codecs, full-shard fallback, range coalescing,
+storage transformers, consolidated metadata, big-endian bytes, alternate
+compressor/CRC32C order, bytes-to-bytes codecs other than gzip, Blosc, or
+Zstandard, and extension data types.
+Unsupported metadata fails explicitly instead of being ignored.
+Unknown top-level Zarr 3.1 extensions are accepted only when their object is
+explicitly marked <code>must_understand: false</code>; shorthand extension definitions are
+outside this bounded subset.</p>
+<p>Finite monotonic coordinate values enable conservative chunk pruning. Finite
+unordered coordinates remain projectable and filterable, but pruning is skipped
+for that axis and PostgreSQL rechecks the original predicate. Integer coordinate
+values must convert to <code>double precision</code> exactly; values that would lose
+identity fail explicitly.</p>
+<h3 id="ome-zarr-05-multiscales">OME-Zarr 0.5 multiscales<a class="headerlink" href="#ome-zarr-05-multiscales" title="Permanent link">&para;</a></h3>
+<p>Use <code>zarr_multiscales</code> to discover OME-Zarr 0.5 resolution levels before
+creating a foreign table:</p>
+<div class="highlight"><pre><span></span><code><span class="k">select</span><span class="w"> </span><span class="n">group_path</span><span class="p">,</span>
+<span class="w">       </span><span class="n">multiscale_index</span><span class="p">,</span>
+<span class="w">       </span><span class="n">multiscale_name</span><span class="p">,</span>
+<span class="w">       </span><span class="n">level_index</span><span class="p">,</span>
+<span class="w">       </span><span class="n">array_path</span><span class="p">,</span>
+<span class="w">       </span><span class="n">axes</span><span class="p">,</span>
+<span class="w">       </span><span class="n">shape</span><span class="p">,</span>
+<span class="w">       </span><span class="n">chunks</span><span class="p">,</span>
+<span class="w">       </span><span class="n">dtype</span><span class="p">,</span>
+<span class="w">       </span><span class="k">scale</span><span class="p">,</span>
+<span class="w">       </span><span class="k">translation</span><span class="p">,</span>
+<span class="w">       </span><span class="n">supported</span><span class="p">,</span>
+<span class="w">       </span><span class="n">warnings</span>
+<span class="k">from</span><span class="w"> </span><span class="n">zarr_multiscales</span><span class="p">(</span><span class="s1">'public_zarr_server'</span><span class="p">)</span>
+<span class="k">order</span><span class="w"> </span><span class="k">by</span><span class="w"> </span><span class="n">group_path</span><span class="p">,</span><span class="w"> </span><span class="n">multiscale_index</span><span class="p">,</span><span class="w"> </span><span class="n">level_index</span><span class="p">;</span>
+</code></pre></div>
+<p>The function verifies <code>USAGE</code> on the foreign server, traverses only bounded
+metadata, and returns one row per declared level. It does not read chunk data.
+Malformed OME metadata fails explicitly. A valid level outside the execution
+subset remains discoverable with <code>supported = false</code> and an explanation in
+<code>warnings</code>. Capability checks include the level rank and axes, native dtype,
+codec and storage layout, synthesized-coordinate limits, and finite affine
+endpoints. Exceeding the bounded derived discovery-output budget fails the
+request explicitly instead of returning partial rows.</p>
+<p>Select a level explicitly with all three multiscale table options:</p>
+<div class="highlight"><pre><span></span><code><span class="k">create</span><span class="w"> </span><span class="k">foreign</span><span class="w"> </span><span class="k">table</span><span class="w"> </span><span class="n">image_level_1</span><span class="w"> </span><span class="p">(</span>
+<span class="w">  </span><span class="n">y</span><span class="w"> </span><span class="n">double</span><span class="w"> </span><span class="k">precision</span><span class="p">,</span>
+<span class="w">  </span><span class="n">x</span><span class="w"> </span><span class="n">double</span><span class="w"> </span><span class="k">precision</span><span class="p">,</span>
+<span class="w">  </span><span class="n">intensity</span><span class="w"> </span><span class="nb">real</span>
+<span class="p">)</span>
+<span class="n">server</span><span class="w"> </span><span class="n">public_zarr_server</span>
+<span class="k">options</span><span class="w"> </span><span class="p">(</span>
+<span class="w">  </span><span class="n">multiscale_group</span><span class="w"> </span><span class="s1">'image'</span><span class="p">,</span>
+<span class="w">  </span><span class="n">multiscale_index</span><span class="w"> </span><span class="s1">'0'</span><span class="p">,</span>
+<span class="w">  </span><span class="n">multiscale_level</span><span class="w"> </span><span class="s1">'1'</span>
+<span class="p">);</span>
+</code></pre></div>
+<p><code>multiscale_index</code> and <code>multiscale_level</code> are zero-based indexes into the
+declared OME arrays. The three options are required together and cannot be
+combined with <code>array_group</code>. The wrapper never chooses an image, multiscale,
+or resolution level implicitly. Plain <code>EXPLAIN</code> remains metadata-I/O free.</p>
+<p>Execution currently supports OME metadata version exactly <code>0.5</code> on Zarr v3,
+with rank-2 axes exactly <code>y</code>, <code>x</code>, both declared as spatial axes. Every level's
+native <code>dimension_names</code> must match those axes. A dataset transform must contain
+one inline positive finite scale and may contain one following inline finite
+translation. The multiscale may declare the same transform sequence, which is
+applied after the dataset transform. For dataset scale/translation <code>sd</code>, <code>td</code>
+and multiscale scale/translation <code>sg</code>, <code>tg</code>, effective coordinates are:</p>
+<div class="highlight"><pre><span></span><code>scale       = sg * sd
+translation = sg * td + tg
+coordinate  = scale * array_index + translation
+</code></pre></div>
+<p>The operations are component-wise and do not add a half-pixel offset. The
+synthesized coordinate vectors use the same bounds, pruning, aggregate,
+allocation, arithmetic, and cancellation safeguards as stored coordinates.
+The selected value array can use any numeric dtype, direct or sharded layout,
+and codec pipeline from the supported Zarr v3 subset above.</p>
+<p>This is a bounded reader subset of the
+<a href="https://ngff.openmicroscopy.org/0.5/">OME-Zarr 0.5 specification</a>. It does not
+implement automatic resolution selection, rank-3 through rank-5 execution,
+time/channel/depth slicing, path-backed or general affine transforms,
+resampling, labels, OMERO display metadata, plates, wells, series, OME-XML,
+CRS inference, or writes.</p>
+<h2 id="sample-a-spatial-point">Sample a spatial point<a class="headerlink" href="#sample-a-spatial-point" title="Permanent link">&para;</a></h2>
+<p><code>zarr_sample</code> performs a read-only point lookup on a rank-2 rectilinear array.
+PostGIS is optional for ordinary Zarr inspection and scans, but must be installed
+to construct or transform the EWKB point used by this function:</p>
+<div class="highlight"><pre><span></span><code><span class="k">create</span><span class="w"> </span><span class="k">schema</span><span class="w"> </span><span class="k">if</span><span class="w"> </span><span class="k">not</span><span class="w"> </span><span class="k">exists</span><span class="w"> </span><span class="n">gis</span><span class="p">;</span>
+<span class="k">create</span><span class="w"> </span><span class="n">extension</span><span class="w"> </span><span class="k">if</span><span class="w"> </span><span class="k">not</span><span class="w"> </span><span class="k">exists</span><span class="w"> </span><span class="n">postgis</span><span class="w"> </span><span class="k">with</span><span class="w"> </span><span class="k">schema</span><span class="w"> </span><span class="n">gis</span><span class="p">;</span>
+
+<span class="k">create</span><span class="w"> </span><span class="k">foreign</span><span class="w"> </span><span class="k">table</span><span class="w"> </span><span class="n">spatial_temperature</span><span class="w"> </span><span class="p">(</span>
+<span class="w">  </span><span class="n">y</span><span class="w"> </span><span class="n">double</span><span class="w"> </span><span class="k">precision</span><span class="p">,</span>
+<span class="w">  </span><span class="n">x</span><span class="w"> </span><span class="n">double</span><span class="w"> </span><span class="k">precision</span><span class="p">,</span>
+<span class="w">  </span><span class="n">temperature</span><span class="w"> </span><span class="nb">real</span>
+<span class="p">)</span>
+<span class="n">server</span><span class="w"> </span><span class="n">public_zarr_server</span>
+<span class="k">options</span><span class="w"> </span><span class="p">(</span>
+<span class="w">  </span><span class="n">array_group</span><span class="w"> </span><span class="s1">'climate/spatial_temperature'</span>
+<span class="p">);</span>
+
+<span class="k">select</span><span class="w"> </span><span class="o">*</span>
+<span class="k">from</span><span class="w"> </span><span class="n">zarr_sample</span><span class="p">(</span>
+<span class="w">  </span><span class="n">foreign_table</span><span class="w"> </span><span class="o">=&gt;</span><span class="w"> </span><span class="s1">'public.spatial_temperature'</span><span class="p">,</span>
+<span class="w">  </span><span class="n">point_ewkb</span><span class="w">    </span><span class="o">=&gt;</span><span class="w"> </span><span class="n">gis</span><span class="p">.</span><span class="n">ST_AsEWKB</span><span class="p">(</span>
+<span class="w">                     </span><span class="n">gis</span><span class="p">.</span><span class="n">ST_SetSRID</span><span class="p">(</span><span class="n">gis</span><span class="p">.</span><span class="n">ST_MakePoint</span><span class="p">(</span><span class="mi">110</span><span class="p">,</span><span class="w"> </span><span class="mi">20</span><span class="p">),</span><span class="w"> </span><span class="mi">3857</span><span class="p">)</span>
+<span class="w">                   </span><span class="p">),</span>
+<span class="w">  </span><span class="k">method</span><span class="w">        </span><span class="o">=&gt;</span><span class="w"> </span><span class="s1">'nearest'</span>
+<span class="p">);</span>
+</code></pre></div>
+<p>The function signature is:</p>
+<div class="highlight"><pre><span></span><code><span class="n">zarr_sample</span><span class="p">(</span>
+<span class="w">  </span><span class="n">foreign_table</span><span class="w"> </span><span class="nb">text</span><span class="p">,</span>
+<span class="w">  </span><span class="n">point_ewkb</span><span class="w"> </span><span class="n">bytea</span><span class="p">,</span>
+<span class="w">  </span><span class="k">method</span><span class="w"> </span><span class="nb">text</span><span class="w"> </span><span class="k">default</span><span class="w"> </span><span class="s1">'nearest'</span>
+<span class="p">)</span>
+<span class="k">returns</span><span class="w"> </span><span class="k">table</span><span class="w"> </span><span class="p">(</span>
+<span class="w">  </span><span class="n">x</span><span class="w"> </span><span class="n">double</span><span class="w"> </span><span class="k">precision</span><span class="p">,</span>
+<span class="w">  </span><span class="n">y</span><span class="w"> </span><span class="n">double</span><span class="w"> </span><span class="k">precision</span><span class="p">,</span>
+<span class="w">  </span><span class="n">value</span><span class="w"> </span><span class="n">double</span><span class="w"> </span><span class="k">precision</span><span class="p">,</span>
+<span class="w">  </span><span class="n">x_index</span><span class="w"> </span><span class="nb">bigint</span><span class="p">,</span>
+<span class="w">  </span><span class="n">y_index</span><span class="w"> </span><span class="nb">bigint</span><span class="p">,</span>
+<span class="w">  </span><span class="n">coordinate_distance</span><span class="w"> </span><span class="n">double</span><span class="w"> </span><span class="k">precision</span><span class="p">,</span>
+<span class="w">  </span><span class="n">srid</span><span class="w"> </span><span class="nb">integer</span>
+<span class="p">)</span>
+</code></pre></div>
+<p>Selector-bearing tables must use the explicit selector-aware overload:</p>
+<div class="highlight"><pre><span></span><code><span class="n">zarr_sample</span><span class="p">(</span>
+<span class="w">  </span><span class="n">foreign_table</span><span class="w"> </span><span class="nb">text</span><span class="p">,</span>
+<span class="w">  </span><span class="n">point_ewkb</span><span class="w"> </span><span class="n">bytea</span><span class="p">,</span>
+<span class="w">  </span><span class="k">method</span><span class="w"> </span><span class="nb">text</span><span class="p">,</span>
+<span class="w">  </span><span class="n">dimension_selectors</span><span class="w"> </span><span class="nb">text</span>
+<span class="p">)</span>
+</code></pre></div>
+<p>The <code>dimension_selectors</code> argument uses the same JSON grammar as the foreign
+table option and has no default. Pass <code>'{}'</code> when only the table option should
+apply. The point lookup owns the horizontal X/Y dimensions, so selectors may
+target auxiliary dimensions only. Every auxiliary dimension must resolve to
+zero or one exact native index; zero returns no sample row, while more than one
+index fails clearly.</p>
+<p>Use a schema-qualified foreign-table name. The caller must have <code>SELECT</code> on the
+foreign table and <code>USAGE</code> on its foreign server. The table must select one Zarr
+value array with exactly two discovered, one-dimensional horizontal coordinate
+axes and a supported, unambiguous EPSG CRS. The legacy signature requires a
+rank-2 array. The selector-aware overload also accepts auxiliary dimensions
+when each resolves to zero or one exact native index. EWKB must contain a
+nonzero SRID; the point is transformed into the array CRS before coordinate
+lookup.</p>
+<p>An EPSG identifier may be supplied directly (<code>EPSG:4326</code>, <code>epsg_code</code>) or by
+the root <code>ID["EPSG", ...]</code> clause of WKT2 in <code>spatial_ref</code> or <code>crs_wkt</code>.
+Nested WKT identifiers, such as the geographic base CRS inside a projected
+CRS, are not treated as the array CRS. Conflicting identifiers fail closed.</p>
+<p>For a rectilinear grid whose CRS is documented only in its external catalog,
+set a foreign table option such as <code>spatial_srid '32631'</code>. Verify the native
+coordinate axes and EPSG code first. This declares the existing coordinates.
+It does not move the grid or geocode a sensor image. A disagreement with a
+resolved EPSG code, an unresolved WKT-only CRS or a missing grid mapping still
+fails. An omitted option retains strict metadata-only resolution.</p>
+<p><code>nearest</code> independently selects the closest stored x and y coordinate. A tie is
+resolved to the lower logical array index, including on descending axes.
+<code>exact</code> returns a sample only when the transformed point exactly matches both
+stored coordinate values. <code>coordinate_distance</code> is zero for an exact match and
+otherwise is Euclidean distance in the array CRS units; it is not a geodesic
+distance. Neither method interpolates values. Point lookup currently supports
+rectilinear cell centers only, not curvilinear coordinates, cell footprints, or
+rotated affine grids.</p>
+<p>The scalar result is widened to <code>double precision</code>. The function uses the
+foreign table's scientific decoding options, so <code>decode_cf</code>, fill/missing
+values, valid ranges, and scale/offset have the same meaning as an ordinary
+scan. A scientifically missing value is returned as SQL <code>NULL</code>.</p>
+<h2 id="select-polygon-cells-and-calculate-zonal-statistics">Select polygon cells and calculate zonal statistics<a class="headerlink" href="#select-polygon-cells-and-calculate-zonal-statistics" title="Permanent link">&para;</a></h2>
+<p><code>zarr_cells</code> returns the cell centers covered by a PostGIS Polygon or
+MultiPolygon, while <code>zarr_zonal_stats</code> reduces the same selected values inside
+the Zarr executor:</p>
+<div class="highlight"><pre><span></span><code><span class="k">with</span><span class="w"> </span><span class="n">region</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="p">(</span>
+<span class="w">  </span><span class="k">select</span><span class="w"> </span><span class="n">gis</span><span class="p">.</span><span class="n">ST_AsEWKB</span><span class="p">(</span>
+<span class="w">           </span><span class="n">gis</span><span class="p">.</span><span class="n">ST_MakeEnvelope</span><span class="p">(</span><span class="mi">110</span><span class="p">,</span><span class="w"> </span><span class="mi">20</span><span class="p">,</span><span class="w"> </span><span class="mi">130</span><span class="p">,</span><span class="w"> </span><span class="mi">40</span><span class="p">,</span><span class="w"> </span><span class="mi">3857</span><span class="p">)</span>
+<span class="w">         </span><span class="p">)</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="n">ewkb</span>
+<span class="p">)</span>
+<span class="k">select</span><span class="w"> </span><span class="n">cells</span><span class="p">.</span><span class="o">*</span>
+<span class="k">from</span><span class="w"> </span><span class="n">region</span>
+<span class="k">cross</span><span class="w"> </span><span class="k">join</span><span class="w"> </span><span class="k">lateral</span><span class="w"> </span><span class="n">zarr_cells</span><span class="p">(</span>
+<span class="w">  </span><span class="n">foreign_table</span><span class="w"> </span><span class="o">=&gt;</span><span class="w"> </span><span class="s1">'public.spatial_temperature'</span><span class="p">,</span>
+<span class="w">  </span><span class="n">region_ewkb</span><span class="w">   </span><span class="o">=&gt;</span><span class="w"> </span><span class="n">region</span><span class="p">.</span><span class="n">ewkb</span>
+<span class="p">)</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="n">cells</span>
+<span class="k">order</span><span class="w"> </span><span class="k">by</span><span class="w"> </span><span class="n">cells</span><span class="p">.</span><span class="n">y_index</span><span class="p">,</span><span class="w"> </span><span class="n">cells</span><span class="p">.</span><span class="n">x_index</span><span class="p">;</span>
+
+<span class="k">with</span><span class="w"> </span><span class="n">region</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="p">(</span>
+<span class="w">  </span><span class="k">select</span><span class="w"> </span><span class="n">gis</span><span class="p">.</span><span class="n">ST_AsEWKB</span><span class="p">(</span>
+<span class="w">           </span><span class="n">gis</span><span class="p">.</span><span class="n">ST_MakeEnvelope</span><span class="p">(</span><span class="mi">110</span><span class="p">,</span><span class="w"> </span><span class="mi">20</span><span class="p">,</span><span class="w"> </span><span class="mi">130</span><span class="p">,</span><span class="w"> </span><span class="mi">40</span><span class="p">,</span><span class="w"> </span><span class="mi">3857</span><span class="p">)</span>
+<span class="w">         </span><span class="p">)</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="n">ewkb</span>
+<span class="p">)</span>
+<span class="k">select</span><span class="w"> </span><span class="n">stats</span><span class="p">.</span><span class="o">*</span>
+<span class="k">from</span><span class="w"> </span><span class="n">region</span>
+<span class="k">cross</span><span class="w"> </span><span class="k">join</span><span class="w"> </span><span class="k">lateral</span><span class="w"> </span><span class="n">zarr_zonal_stats</span><span class="p">(</span>
+<span class="w">  </span><span class="n">foreign_table</span><span class="w"> </span><span class="o">=&gt;</span><span class="w"> </span><span class="s1">'public.spatial_temperature'</span><span class="p">,</span>
+<span class="w">  </span><span class="n">region_ewkb</span><span class="w">   </span><span class="o">=&gt;</span><span class="w"> </span><span class="n">region</span><span class="p">.</span><span class="n">ewkb</span>
+<span class="p">)</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="n">stats</span><span class="p">;</span>
+</code></pre></div>
+<p>The function signatures are:</p>
+<div class="highlight"><pre><span></span><code><span class="n">zarr_cells</span><span class="p">(</span><span class="n">foreign_table</span><span class="w"> </span><span class="nb">text</span><span class="p">,</span><span class="w"> </span><span class="n">region_ewkb</span><span class="w"> </span><span class="n">bytea</span><span class="p">)</span>
+<span class="k">returns</span><span class="w"> </span><span class="k">table</span><span class="w"> </span><span class="p">(</span>
+<span class="w">  </span><span class="n">x</span><span class="w"> </span><span class="n">double</span><span class="w"> </span><span class="k">precision</span><span class="p">,</span>
+<span class="w">  </span><span class="n">y</span><span class="w"> </span><span class="n">double</span><span class="w"> </span><span class="k">precision</span><span class="p">,</span>
+<span class="w">  </span><span class="n">value</span><span class="w"> </span><span class="n">double</span><span class="w"> </span><span class="k">precision</span><span class="p">,</span>
+<span class="w">  </span><span class="n">x_index</span><span class="w"> </span><span class="nb">bigint</span><span class="p">,</span>
+<span class="w">  </span><span class="n">y_index</span><span class="w"> </span><span class="nb">bigint</span><span class="p">,</span>
+<span class="w">  </span><span class="n">srid</span><span class="w"> </span><span class="nb">integer</span>
+<span class="p">);</span>
+
+<span class="n">zarr_zonal_stats</span><span class="p">(</span><span class="n">foreign_table</span><span class="w"> </span><span class="nb">text</span><span class="p">,</span><span class="w"> </span><span class="n">region_ewkb</span><span class="w"> </span><span class="n">bytea</span><span class="p">)</span>
+<span class="k">returns</span><span class="w"> </span><span class="k">table</span><span class="w"> </span><span class="p">(</span>
+<span class="w">  </span><span class="k">count</span><span class="w"> </span><span class="nb">bigint</span><span class="p">,</span>
+<span class="w">  </span><span class="n">valid_count</span><span class="w"> </span><span class="nb">bigint</span><span class="p">,</span>
+<span class="w">  </span><span class="k">min</span><span class="w"> </span><span class="n">double</span><span class="w"> </span><span class="k">precision</span><span class="p">,</span>
+<span class="w">  </span><span class="k">max</span><span class="w"> </span><span class="n">double</span><span class="w"> </span><span class="k">precision</span><span class="p">,</span>
+<span class="w">  </span><span class="k">sum</span><span class="w"> </span><span class="n">double</span><span class="w"> </span><span class="k">precision</span><span class="p">,</span>
+<span class="w">  </span><span class="k">avg</span><span class="w"> </span><span class="n">double</span><span class="w"> </span><span class="k">precision</span><span class="p">,</span>
+<span class="w">  </span><span class="n">srid</span><span class="w"> </span><span class="nb">integer</span>
+<span class="p">);</span>
+</code></pre></div>
+<p>Selector-bearing tables must use the explicit selector-aware reduction
+overload:</p>
+<div class="highlight"><pre><span></span><code><span class="n">zarr_zonal_stats</span><span class="p">(</span>
+<span class="w">  </span><span class="n">foreign_table</span><span class="w"> </span><span class="nb">text</span><span class="p">,</span>
+<span class="w">  </span><span class="n">region_ewkb</span><span class="w"> </span><span class="n">bytea</span><span class="p">,</span>
+<span class="w">  </span><span class="n">dimension_selectors</span><span class="w"> </span><span class="nb">text</span>
+<span class="p">)</span>
+</code></pre></div>
+<p>The polygon owns horizontal X/Y selection. Table and call selectors intersect
+for auxiliary dimensions only. Pass <code>'{}'</code> to opt into table selectors without
+adding call selectors. If an auxiliary dimension resolves to no exact index,
+the function returns one empty statistics row; if it resolves to multiple
+indexes, the function fails rather than aggregating unlabeled slices.</p>
+<p>Both legacy functions apply the same foreign-table privilege,
+rectilinear-grid, CRS, rank-2, and scientific-decoding rules as the legacy
+<code>zarr_sample</code> signature. The selector-aware <code>zarr_zonal_stats</code> overload also
+accepts auxiliary dimensions when each resolves to zero or one exact native
+index; <code>zarr_cells</code> remains rank-2 and has no selector overload. Region EWKB
+must contain a valid, non-empty, two-dimensional Polygon or MultiPolygon with a
+positive SRID. The geometry is transformed into the array CRS, and its envelope
+is used only for conservative coordinate and chunk pruning.</p>
+<p>Exact inclusion uses PostGIS <code>ST_Covers(region, cell_center)</code> semantics. A cell
+center on the polygon boundary is therefore included. The returned cells are
+center samples, not pixel footprints, and no partial-cell area weighting is
+performed. Function output order is unspecified; add an <code>ORDER BY</code> when stable
+ordering is required.</p>
+<p><code>count</code> is the number of covered logical cells, including cells whose decoded
+value is SQL <code>NULL</code>. <code>valid_count</code>, <code>min</code>, <code>max</code>, <code>sum</code>, and <code>avg</code> ignore decoded
+NULL values. With no valid values, <code>valid_count</code> is zero and the numeric
+aggregates are NULL. Values and aggregates are widened to <code>double precision</code>.</p>
+<p>For <code>zarr_zonal_stats</code> and <code>zarr_zonal_stats_batch</code>, a physical time
+<code>index</code> on the table or the call can narrow a projected time coordinate to
+one stored chunk. The selected chunk still passes decoding and finite-value
+checks. The timestamp is converted when the scan visits a matching cell.
+Unrequested time chunks are not inspected. Time value selectors, sharded time
+coordinates and by-time queries keep their usual vector reads.</p>
+<h3 id="calculate-statistics-for-many-polygons">Calculate statistics for many polygons<a class="headerlink" href="#calculate-statistics-for-many-polygons" title="Permanent link">&para;</a></h3>
+<div class="highlight"><pre><span></span><code><span class="k">WITH</span><span class="w"> </span><span class="k">input</span><span class="w"> </span><span class="k">AS</span><span class="w"> </span><span class="p">(</span>
+<span class="w">  </span><span class="k">SELECT</span><span class="w"> </span><span class="n">array_agg</span><span class="p">(</span><span class="n">id</span><span class="w"> </span><span class="k">ORDER</span><span class="w"> </span><span class="k">BY</span><span class="w"> </span><span class="n">id</span><span class="p">)</span><span class="w"> </span><span class="k">AS</span><span class="w"> </span><span class="n">ids</span><span class="p">,</span>
+<span class="w">         </span><span class="n">array_agg</span><span class="p">(</span><span class="n">ST_AsEWKB</span><span class="p">(</span><span class="n">geom</span><span class="p">)</span><span class="w"> </span><span class="k">ORDER</span><span class="w"> </span><span class="k">BY</span><span class="w"> </span><span class="n">id</span><span class="p">)</span><span class="w"> </span><span class="k">AS</span><span class="w"> </span><span class="n">regions</span>
+<span class="w">  </span><span class="k">FROM</span><span class="w"> </span><span class="n">parcels</span>
+<span class="p">)</span>
+<span class="k">SELECT</span><span class="w"> </span><span class="k">input</span><span class="p">.</span><span class="n">ids</span><span class="p">[</span><span class="n">s</span><span class="p">.</span><span class="n">region_index</span><span class="p">]</span><span class="w"> </span><span class="k">AS</span><span class="w"> </span><span class="n">id</span><span class="p">,</span><span class="w"> </span><span class="n">s</span><span class="p">.</span><span class="k">count</span><span class="p">,</span><span class="w"> </span><span class="n">s</span><span class="p">.</span><span class="n">valid_count</span><span class="p">,</span><span class="w"> </span><span class="n">s</span><span class="p">.</span><span class="k">avg</span>
+<span class="k">FROM</span><span class="w"> </span><span class="k">input</span><span class="w"> </span><span class="k">CROSS</span><span class="w"> </span><span class="k">JOIN</span><span class="w"> </span><span class="k">LATERAL</span><span class="w"> </span><span class="n">zarr_zonal_stats_batch</span><span class="p">(</span>
+<span class="w">  </span><span class="s1">'public.temperature'</span><span class="p">,</span><span class="w"> </span><span class="k">input</span><span class="p">.</span><span class="n">regions</span><span class="p">,</span><span class="w"> </span><span class="s1">'{"time":{"index":1}}'</span>
+<span class="p">)</span><span class="w"> </span><span class="k">AS</span><span class="w"> </span><span class="n">s</span>
+<span class="k">ORDER</span><span class="w"> </span><span class="k">BY</span><span class="w"> </span><span class="n">id</span><span class="p">;</span>
+</code></pre></div>
+<p>Use a unique ordering key for both arrays. The function accepts
+<code>(foreign_table text, regions_ewkb bytea[], dimension_selectors text DEFAULT '{}')</code>.
+It returns <code>region_index bigint</code> followed by the seven <code>zarr_zonal_stats</code>
+columns above. The index is one-based input order, like <code>WITH ORDINALITY</code>,
+even for arrays with a different lower bound. Duplicates and overlapping
+polygons each have their own statistics. An empty array produces zero rows.
+A valid polygon outside the grid produces one row with zero counts and
+NULL aggregates. A NULL entry or invalid polygon fails the whole batch.</p>
+<p>One call shares metadata and coordinates. It visits the logical chunks touched
+by individual envelopes in native axis order, checking cell centers separately
+for each polygon. With v3 sharding, these are inner chunks. One shard can
+serve multiple byte ranges. The selector-aware single-polygon rules apply to every
+region. The batch accepts up to 4,096 polygons, 8 MiB per EWKB, 16 MiB total
+EWKB and 262,144 region/chunk pairs. Both the sum of candidate cells across
+regions and the sum of scanned cells across merged per-chunk windows must fit
+within 10,000,000 cells each. For larger jobs, divide parcels into batches
+of nearby regions. See <a href="https://github.com/HamzaMPSY/pg_zarr/blob/main/examples/demo.sql">the runnable query</a>.</p>
+<p>For a successful batch call, <code>SET LOCAL client_min_messages = debug1</code> inside
+a transaction exposes one <code>pg_zarr batch</code> JSON message. It includes the
+storage backend, cumulative metadata, coordinate and data GET counts,
+encoded object bytes, present and missing chunks and cells examined.
+This covers all windows of the function scan. The counters describe object
+reads at the FDW level and exclude transport headers and client verification.
+The HTTP backend reports <code>http</code> for both HTTPS and explicitly enabled HTTP.
+See the <a href="../earth/#direct-https-benchmark">direct HTTPS benchmark</a>.</p>
+<h3 id="add-a-time-range-to-polygon-queries">Add a time range to polygon queries<a class="headerlink" href="#add-a-time-range-to-polygon-queries" title="Permanent link">&para;</a></h3>
+<p>For an array with one discovered time dimension, use
+<code>zarr_cells_by_time</code> to return covered cells at each stored timestamp, or
+<code>zarr_zonal_stats_by_time</code> to return one aggregate row per logical time index:</p>
+<div class="highlight"><pre><span></span><code><span class="k">create</span><span class="w"> </span><span class="k">foreign</span><span class="w"> </span><span class="k">table</span><span class="w"> </span><span class="n">spatial_temperature_by_time</span><span class="w"> </span><span class="p">(</span>
+<span class="w">  </span><span class="k">time</span><span class="w"> </span><span class="n">timestamptz</span><span class="p">,</span>
+<span class="w">  </span><span class="n">y</span><span class="w"> </span><span class="n">double</span><span class="w"> </span><span class="k">precision</span><span class="p">,</span>
+<span class="w">  </span><span class="n">x</span><span class="w"> </span><span class="n">double</span><span class="w"> </span><span class="k">precision</span><span class="p">,</span>
+<span class="w">  </span><span class="n">temperature</span><span class="w"> </span><span class="nb">real</span>
+<span class="p">)</span>
+<span class="n">server</span><span class="w"> </span><span class="n">public_zarr_server</span>
+<span class="k">options</span><span class="w"> </span><span class="p">(</span>
+<span class="w">  </span><span class="n">array_group</span><span class="w"> </span><span class="s1">'climate/spatial_temperature_by_time'</span><span class="p">,</span>
+<span class="w">  </span><span class="n">time_from_attrs</span><span class="w"> </span><span class="s1">'true'</span>
+<span class="p">);</span>
+
+<span class="k">with</span><span class="w"> </span><span class="n">region</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="p">(</span>
+<span class="w">  </span><span class="k">select</span><span class="w"> </span><span class="n">gis</span><span class="p">.</span><span class="n">ST_AsEWKB</span><span class="p">(</span>
+<span class="w">           </span><span class="n">gis</span><span class="p">.</span><span class="n">ST_MakeEnvelope</span><span class="p">(</span><span class="mi">110</span><span class="p">,</span><span class="w"> </span><span class="mi">20</span><span class="p">,</span><span class="w"> </span><span class="mi">130</span><span class="p">,</span><span class="w"> </span><span class="mi">40</span><span class="p">,</span><span class="w"> </span><span class="mi">3857</span><span class="p">)</span>
+<span class="w">         </span><span class="p">)</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="n">ewkb</span>
+<span class="p">)</span>
+<span class="k">select</span><span class="w"> </span><span class="n">stats</span><span class="p">.</span><span class="o">*</span>
+<span class="k">from</span><span class="w"> </span><span class="n">region</span>
+<span class="k">cross</span><span class="w"> </span><span class="k">join</span><span class="w"> </span><span class="k">lateral</span><span class="w"> </span><span class="n">zarr_zonal_stats_by_time</span><span class="p">(</span>
+<span class="w">  </span><span class="n">foreign_table</span><span class="w"> </span><span class="o">=&gt;</span><span class="w"> </span><span class="s1">'public.spatial_temperature_by_time'</span><span class="p">,</span>
+<span class="w">  </span><span class="n">region_ewkb</span><span class="w">   </span><span class="o">=&gt;</span><span class="w"> </span><span class="n">region</span><span class="p">.</span><span class="n">ewkb</span><span class="p">,</span>
+<span class="w">  </span><span class="n">start_time</span><span class="w">    </span><span class="o">=&gt;</span><span class="w"> </span><span class="n">timestamptz</span><span class="w"> </span><span class="s1">'2025-01-01 00:00:00+00'</span><span class="p">,</span>
+<span class="w">  </span><span class="n">end_time</span><span class="w">      </span><span class="o">=&gt;</span><span class="w"> </span><span class="n">timestamptz</span><span class="w"> </span><span class="s1">'2025-01-02 00:00:00+00'</span>
+<span class="p">)</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="n">stats</span>
+<span class="k">order</span><span class="w"> </span><span class="k">by</span><span class="w"> </span><span class="n">stats</span><span class="p">.</span><span class="n">time_index</span><span class="p">;</span>
+</code></pre></div>
+<p>The function signatures are:</p>
+<div class="highlight"><pre><span></span><code><span class="n">zarr_cells_by_time</span><span class="p">(</span>
+<span class="w">  </span><span class="n">foreign_table</span><span class="w"> </span><span class="nb">text</span><span class="p">,</span>
+<span class="w">  </span><span class="n">region_ewkb</span><span class="w"> </span><span class="n">bytea</span><span class="p">,</span>
+<span class="w">  </span><span class="n">start_time</span><span class="w"> </span><span class="n">timestamptz</span><span class="p">,</span>
+<span class="w">  </span><span class="n">end_time</span><span class="w"> </span><span class="n">timestamptz</span>
+<span class="p">)</span>
+<span class="k">returns</span><span class="w"> </span><span class="k">table</span><span class="w"> </span><span class="p">(</span>
+<span class="w">  </span><span class="k">time</span><span class="w"> </span><span class="n">timestamptz</span><span class="p">,</span>
+<span class="w">  </span><span class="n">x</span><span class="w"> </span><span class="n">double</span><span class="w"> </span><span class="k">precision</span><span class="p">,</span>
+<span class="w">  </span><span class="n">y</span><span class="w"> </span><span class="n">double</span><span class="w"> </span><span class="k">precision</span><span class="p">,</span>
+<span class="w">  </span><span class="n">value</span><span class="w"> </span><span class="n">double</span><span class="w"> </span><span class="k">precision</span><span class="p">,</span>
+<span class="w">  </span><span class="n">time_index</span><span class="w"> </span><span class="nb">bigint</span><span class="p">,</span>
+<span class="w">  </span><span class="n">x_index</span><span class="w"> </span><span class="nb">bigint</span><span class="p">,</span>
+<span class="w">  </span><span class="n">y_index</span><span class="w"> </span><span class="nb">bigint</span><span class="p">,</span>
+<span class="w">  </span><span class="n">srid</span><span class="w"> </span><span class="nb">integer</span>
+<span class="p">);</span>
+
+<span class="n">zarr_zonal_stats_by_time</span><span class="p">(</span>
+<span class="w">  </span><span class="n">foreign_table</span><span class="w"> </span><span class="nb">text</span><span class="p">,</span>
+<span class="w">  </span><span class="n">region_ewkb</span><span class="w"> </span><span class="n">bytea</span><span class="p">,</span>
+<span class="w">  </span><span class="n">start_time</span><span class="w"> </span><span class="n">timestamptz</span><span class="p">,</span>
+<span class="w">  </span><span class="n">end_time</span><span class="w"> </span><span class="n">timestamptz</span>
+<span class="p">)</span>
+<span class="k">returns</span><span class="w"> </span><span class="k">table</span><span class="w"> </span><span class="p">(</span>
+<span class="w">  </span><span class="k">time</span><span class="w"> </span><span class="n">timestamptz</span><span class="p">,</span>
+<span class="w">  </span><span class="n">time_index</span><span class="w"> </span><span class="nb">bigint</span><span class="p">,</span>
+<span class="w">  </span><span class="k">count</span><span class="w"> </span><span class="nb">bigint</span><span class="p">,</span>
+<span class="w">  </span><span class="n">valid_count</span><span class="w"> </span><span class="nb">bigint</span><span class="p">,</span>
+<span class="w">  </span><span class="k">min</span><span class="w"> </span><span class="n">double</span><span class="w"> </span><span class="k">precision</span><span class="p">,</span>
+<span class="w">  </span><span class="k">max</span><span class="w"> </span><span class="n">double</span><span class="w"> </span><span class="k">precision</span><span class="p">,</span>
+<span class="w">  </span><span class="k">sum</span><span class="w"> </span><span class="n">double</span><span class="w"> </span><span class="k">precision</span><span class="p">,</span>
+<span class="w">  </span><span class="k">avg</span><span class="w"> </span><span class="n">double</span><span class="w"> </span><span class="k">precision</span><span class="p">,</span>
+<span class="w">  </span><span class="n">srid</span><span class="w"> </span><span class="nb">integer</span>
+<span class="p">);</span>
+</code></pre></div>
+<p><code>zarr_zonal_stats_by_time</code> also has a selector-aware overload:</p>
+<div class="highlight"><pre><span></span><code><span class="n">zarr_zonal_stats_by_time</span><span class="p">(</span>
+<span class="w">  </span><span class="n">foreign_table</span><span class="w"> </span><span class="nb">text</span><span class="p">,</span>
+<span class="w">  </span><span class="n">region_ewkb</span><span class="w"> </span><span class="n">bytea</span><span class="p">,</span>
+<span class="w">  </span><span class="n">start_time</span><span class="w"> </span><span class="n">timestamptz</span><span class="p">,</span>
+<span class="w">  </span><span class="n">end_time</span><span class="w"> </span><span class="n">timestamptz</span><span class="p">,</span>
+<span class="w">  </span><span class="n">dimension_selectors</span><span class="w"> </span><span class="nb">text</span>
+<span class="p">)</span>
+</code></pre></div>
+<p>The polygon owns X/Y and the time range owns the Time dimension; selectors may
+target only other auxiliary dimensions. Pass <code>'{}'</code> to opt into selector-aware
+execution with only table selectors. A non-overlapping time range returns no
+rows. A spatial or auxiliary empty selection with matching time indexes returns
+one empty statistics row per selected time index.</p>
+<p>Time bounds are required and form a half-open range: <code>start_time</code> is included
+and <code>end_time</code> is excluded. The FDW uses the same manual or attribute-derived
+time conversion as an ordinary scan. It discovers Time, X, and Y roles rather
+than relying on dimension names or positions, and supports any array-axis order.
+Additional dimensions are accepted only when their extent is one; a
+non-singleton band, level, channel, or unknown dimension must resolve to zero
+or one exact index through the selector-aware overload and is otherwise
+rejected.</p>
+<p>Unordered time coordinates are scanned conservatively and checked exactly, so
+matching timestamps are not pruned incorrectly. Duplicate stored timestamps
+remain distinct rows through <code>time_index</code>. Zonal output contains one row for
+each selected logical time index; a slice with no covered or valid values has
+zero counts and NULL numeric aggregates. If no stored timestamp falls in the
+requested range, both functions return no rows.</p>
+<p>The by-time functions compute cell-center coverage once per call and reuse it
+across the selected time steps. The spatial-time candidate window is limited to 10,000,000 logical cells,
+<code>zarr_cells_by_time</code> returns at most 1,000,000 rows, and at most 1,000,000 time
+slices may be selected. These functions preserve the same PostGIS boundary,
+CRS, privilege, scientific-decoding, cache, and cancellation rules as the
+rank-2 polygon functions.</p>
+<h2 id="decode-time-coordinates-from-attributes">Decode time coordinates from attributes<a class="headerlink" href="#decode-time-coordinates-from-attributes" title="Permanent link">&para;</a></h2>
+<p>By default, raw values from the one coordinate classified as time are
+interpreted from the manual table options
+<code>time_unit</code> and <code>time_origin</code>, or as <code>seconds</code> since the Unix epoch when those
+options are omitted.</p>
+<p>Set <code>time_from_attrs 'true'</code> to derive the time conversion from the sibling
+coordinate's attributes instead:</p>
+<div class="highlight"><pre><span></span><code><span class="k">create</span><span class="w"> </span><span class="k">foreign</span><span class="w"> </span><span class="k">table</span><span class="w"> </span><span class="n">climate_temperature_from_attrs</span><span class="w"> </span><span class="p">(</span>
+<span class="w">  </span><span class="k">time</span><span class="w"> </span><span class="n">timestamptz</span><span class="p">,</span>
+<span class="w">  </span><span class="n">y</span><span class="w"> </span><span class="n">double</span><span class="w"> </span><span class="k">precision</span><span class="p">,</span>
+<span class="w">  </span><span class="n">x</span><span class="w"> </span><span class="n">double</span><span class="w"> </span><span class="k">precision</span><span class="p">,</span>
+<span class="w">  </span><span class="n">temperature</span><span class="w"> </span><span class="nb">real</span>
+<span class="p">)</span>
+<span class="n">server</span><span class="w"> </span><span class="n">public_zarr_server</span>
+<span class="k">options</span><span class="w"> </span><span class="p">(</span>
+<span class="w">  </span><span class="n">array_group</span><span class="w"> </span><span class="s1">'climate/temperature'</span><span class="p">,</span>
+<span class="w">  </span><span class="n">time_from_attrs</span><span class="w"> </span><span class="s1">'true'</span>
+<span class="p">);</span>
+</code></pre></div>
+<p>This mode is intentionally opt-in and cannot be combined with <code>time_unit</code> or
+<code>time_origin</code>. It works at any supported rank and with any dimension name, but
+requires exactly one coordinate classified as time whose attributes contain:</p>
+<ul>
+<li><code>units</code> as <code>&lt;unit&gt; since &lt;origin&gt;</code>;</li>
+<li><code>calendar</code> as <code>proleptic_gregorian</code>.</li>
+</ul>
+<p>Supported constant-duration units are <code>seconds</code>, <code>milliseconds</code>,
+<code>microseconds</code>, <code>nanoseconds</code>, <code>minutes</code>, <code>hours</code>, and <code>days</code>. The origin may
+be a representable Gregorian date, date-time, or RFC 3339 date-time; an origin
+without an explicit timezone is interpreted as UTC. Unsupported calendars,
+malformed units, missing metadata, and out-of-range conversions fail clearly.</p>
+<p>The resolved time conversion is used for both emitted <code>timestamptz</code> values and
+timestamp predicate pruning. For sub-microsecond units, pruning conservatively
+covers every raw value that can round to the PostgreSQL timestamp; PostgreSQL
+still rechecks the exact predicate. The FDW performs no remote metadata I/O
+during planning; metadata is read only when a scan starts.</p>
+<h2 id="decode-packed-scientific-values">Decode packed scientific values<a class="headerlink" href="#decode-packed-scientific-values" title="Permanent link">&para;</a></h2>
+<p>Set <code>decode_cf 'true'</code> on a foreign table to apply common CF-style missing-data
+and packed-value attributes from the selected value array:</p>
+<div class="highlight"><pre><span></span><code><span class="k">create</span><span class="w"> </span><span class="k">foreign</span><span class="w"> </span><span class="k">table</span><span class="w"> </span><span class="n">decoded_temperature</span><span class="w"> </span><span class="p">(</span>
+<span class="w">  </span><span class="k">time</span><span class="w"> </span><span class="n">timestamptz</span><span class="p">,</span>
+<span class="w">  </span><span class="n">y</span><span class="w"> </span><span class="n">double</span><span class="w"> </span><span class="k">precision</span><span class="p">,</span>
+<span class="w">  </span><span class="n">x</span><span class="w"> </span><span class="n">double</span><span class="w"> </span><span class="k">precision</span><span class="p">,</span>
+<span class="w">  </span><span class="n">temperature</span><span class="w"> </span><span class="n">double</span><span class="w"> </span><span class="k">precision</span>
+<span class="p">)</span>
+<span class="n">server</span><span class="w"> </span><span class="n">public_zarr_server</span>
+<span class="k">options</span><span class="w"> </span><span class="p">(</span>
+<span class="w">  </span><span class="n">array_group</span><span class="w"> </span><span class="s1">'climate/packed_temperature'</span><span class="p">,</span>
+<span class="w">  </span><span class="n">time_unit</span><span class="w"> </span><span class="s1">'seconds'</span><span class="p">,</span>
+<span class="w">  </span><span class="n">time_origin</span><span class="w"> </span><span class="s1">'unix'</span><span class="p">,</span>
+<span class="w">  </span><span class="n">decode_cf</span><span class="w"> </span><span class="s1">'true'</span>
+<span class="p">);</span>
+</code></pre></div>
+<p>Decoded mode applies this order:</p>
+<ol>
+<li>Decode the stored primitive value.</li>
+<li>Map <code>_FillValue</code>, <code>missing_value</code>, and values outside <code>valid_range</code> or
+   <code>valid_min</code>/<code>valid_max</code> to SQL <code>NULL</code>.</li>
+<li>Return <code>raw * scale_factor + add_offset</code> as <code>double precision</code>.</li>
+</ol>
+<p>Masking and valid-range checks happen before scale/offset, in the packed/raw
+domain. A missing Zarr chunk is first materialized with the array's <code>fill_value</code>;
+it becomes SQL <code>NULL</code> only when that raw value also matches the
+scientific missing/validity metadata. The option defaults to <code>false</code>, which
+preserves the raw dtype mappings above.</p>
+<p>For floating-point arrays, the Zarr JSON spellings <code>"NaN"</code>, <code>"Infinity"</code>, and
+<code>"-Infinity"</code> are accepted as missing sentinels. Declaring <code>"NaN"</code> masks every
+NaN payload; an undeclared non-finite value remains a PostgreSQL non-finite
+<code>double precision</code> value.</p>
+<p>This value-decoding mode is independent from <code>time_from_attrs</code>. It does not
+convert physical units, transform a CRS, or apply packing attributes to
+coordinate arrays.</p>
+<h2 id="aggregate-pushdown">Aggregate pushdown<a class="headerlink" href="#aggregate-pushdown" title="Permanent link">&para;</a></h2>
+<p>The wrapper reduces ungrouped <code>count</code>, <code>sum</code>, <code>avg</code>, <code>min</code>, and <code>max</code> queries
+inside the Zarr chunk scan and returns one result row to PostgreSQL. This avoids
+creating one PostgreSQL tuple for every selected array cell:</p>
+<div class="highlight"><pre><span></span><code><span class="k">select</span><span class="w"> </span><span class="k">count</span><span class="p">(</span><span class="o">*</span><span class="p">)</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="n">selected_cells</span><span class="p">,</span>
+<span class="w">       </span><span class="k">count</span><span class="p">(</span><span class="n">temperature</span><span class="p">)</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="n">valid_cells</span><span class="p">,</span>
+<span class="w">       </span><span class="k">min</span><span class="p">(</span><span class="n">temperature</span><span class="p">),</span>
+<span class="w">       </span><span class="k">max</span><span class="p">(</span><span class="n">temperature</span><span class="p">),</span>
+<span class="w">       </span><span class="k">sum</span><span class="p">(</span><span class="n">temperature</span><span class="p">),</span>
+<span class="w">       </span><span class="k">avg</span><span class="p">(</span><span class="n">temperature</span><span class="p">)</span>
+<span class="k">from</span><span class="w"> </span><span class="n">decoded_temperature</span>
+<span class="k">where</span><span class="w"> </span><span class="k">time</span><span class="w"> </span><span class="o">&gt;=</span><span class="w"> </span><span class="n">timestamptz</span><span class="w"> </span><span class="s1">'2025-01-01 00:00:00+00'</span>
+<span class="w">  </span><span class="k">and</span><span class="w"> </span><span class="k">time</span><span class="w"> </span><span class="o">&lt;</span><span class="w">  </span><span class="n">timestamptz</span><span class="w"> </span><span class="s1">'2025-02-01 00:00:00+00'</span>
+<span class="w">  </span><span class="k">and</span><span class="w"> </span><span class="n">y</span><span class="w"> </span><span class="k">between</span><span class="w"> </span><span class="mi">30</span><span class="w"> </span><span class="k">and</span><span class="w"> </span><span class="mi">31</span>
+<span class="w">  </span><span class="k">and</span><span class="w"> </span><span class="n">x</span><span class="w"> </span><span class="k">in</span><span class="w"> </span><span class="p">(</span><span class="o">-</span><span class="mi">8</span><span class="p">.</span><span class="mi">0</span><span class="p">,</span><span class="w"> </span><span class="o">-</span><span class="mi">7</span><span class="p">.</span><span class="mi">5</span><span class="p">,</span><span class="w"> </span><span class="o">-</span><span class="mi">7</span><span class="p">.</span><span class="mi">0</span><span class="p">);</span>
+</code></pre></div>
+<p>Chunk ranges are still selected conservatively, but aggregate mode evaluates
+each accepted predicate exactly before updating the reducer. This preserves
+strict inequalities, non-contiguous <code>IN</code> membership, unordered coordinates,
+value-column predicates, missing chunks, edge chunks, and decoded NULL
+semantics. <code>count(*)</code> includes matching logical cells whose value is NULL;
+<code>count(column)</code>, <code>sum</code>, <code>avg</code>, <code>min</code>, and <code>max</code> ignore NULL. Non-count
+aggregates return NULL for an empty or all-NULL selection.</p>
+<p>Unfiltered value reductions can process contiguous runs of cells. A plain
+<code>count(*)</code> without selectors or CF decoding counts the logical extent of
+each validated chunk, excluding physical edge padding. This still reads
+and validates the payload, so a damaged chunk remains a query error.</p>
+<p>Pushdown currently applies only to scalar aggregates over plain columns. A
+query with <code>GROUP BY</code>, <code>DISTINCT</code>, an aggregate <code>FILTER</code> or <code>HAVING</code> clause, an
+aggregate expression such as <code>sum(temperature + 1)</code>, or a predicate the wrapper
+cannot evaluate exactly remains a normal foreign scan with PostgreSQL doing
+the aggregation. Use <code>EXPLAIN</code> to confirm whether a query is represented by a
+single Foreign Scan or retains a local Aggregate node.</p>
+<h2 id="current-limitations">Current limitations<a class="headerlink" href="#current-limitations" title="Permanent link">&para;</a></h2>
+<ul>
+<li>Read-only Zarr v2 and the core Zarr v3 subset described above on
+  S3-compatible storage, trusted anonymous HTTP(S) object stores, or a secured
+  local filesystem directory. Authenticated HTTP, redirects, proxies, custom
+  certificate authorities, mutual TLS, WebDAV, GCS, Azure, and SSH filesystem
+  URLs are not supported. Plain HTTP requires explicit opt-in and provides no
+  transport confidentiality or integrity.</li>
+<li>Scans support one value array with rank 1 through 64 and mandatory v2
+  <code>_ARRAY_DIMENSIONS</code> or v3 <code>dimension_names</code>; scalar arrays remain unsupported.</li>
+<li>Ordinary arrays require a same-group, same-name, rank-1 numeric coordinate
+  array for every dimension. Explicitly selected supported OME-Zarr 0.5
+  rank-2 levels instead synthesize <code>y</code> and <code>x</code> from their scale/translation
+  metadata. Other synthesized ordinal coordinates, auxiliary or cross-group
+  coordinates, curvilinear/multidimensional coordinates, and string or
+  categorical band/channel coordinates are not supported. <code>dimension_selectors</code>
+  accept only numeric coordinate values and zero-based physical indexes; string
+  and categorical selector values are not supported.</li>
+<li>Coordinate packing, masks, valid ranges, and scale/offset are not decoded. If
+  a coordinate used by a query declares those attributes, the scan fails rather
+  than silently ignoring them.</li>
+<li>One temporal dimension is supported. Multiple temporal dimensions and
+  per-axis calendars are not supported.</li>
+<li>A foreign-table scan still represents one value array and at most one queried
+  non-dimension value column. Multi-variable scans and functional <code>bands</code>
+  execution are not supported.</li>
+<li>Spatial functions need a rectilinear array with one discovered horizontal
+  x/longitude axis and one y/latitude axis. Legacy calls require rank 2.
+  Selector-aware and by-time calls support additional dimensions as described above. Polygon operations use
+  center coverage only. They do not implement cell-footprint or area-weighted
+  statistics, geographic distance, interpolation, curvilinear coordinates,
+  rotated grids, or topology repair.</li>
+<li>Aggregate pushdown is limited to ungrouped <code>count</code>, <code>sum</code>, <code>avg</code>, <code>min</code>, and
+  <code>max</code> over plain columns. Grouped, distinct, filtered, ordered, expression,
+  and user-defined aggregates are computed by PostgreSQL.</li>
+<li>Raw, gzip, zlib, and Blosc/LZ4 chunk compression is supported for v2. The v3
+  subset supports the ordered <code>transpose</code>, <code>bytes</code>, <code>gzip</code>, bounded Blosc, or
+  bounded Zstandard, and <code>crc32c</code> pipeline described above.</li>
+<li>Non-empty v2 filters, Fortran order, consolidated v3 metadata, storage
+  transformers, writes, and OME-Zarr semantics outside the bounded 0.5
+  multiscale subset above are not supported.</li>
+<li><code>LIMIT</code> alone does not prevent coordinate metadata loading; use selective
+  coordinate predicates for large arrays. It does stop later lazy data-chunk
+  reads after PostgreSQL has accepted enough rows.</li>
+<li>Scan execution limits each loaded coordinate and all loaded coordinates
+  together to 16,777,216 values. Chunk-index iteration is O(rank); decoded
+  chunks retain their 256 MiB limit and storage concurrency/cache use the
+  server byte limits above. These are safety bounds, not Zarr format limits.</li>
+<li>Inspection has hard depth, node, list-page, object-size, and total metadata
+  limits and fails explicitly rather than returning a truncated hierarchy.
+  HTTP(S) stores cannot be inspected because this backend deliberately has no
+  directory-listing protocol.</li>
+</ul>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+    
+      
+      <nav class="md-footer__inner md-grid" aria-label="Footer" >
+        
+          
+          <a href="../performance/" class="md-footer__link md-footer__link--prev" aria-label="Previous: Measure chunk reads">
+            <div class="md-footer__button md-icon">
+              
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+            </div>
+            <div class="md-footer__title">
+              <span class="md-footer__direction">
+                Previous
+              </span>
+              <div class="md-ellipsis">
+                Measure chunk reads
+              </div>
+            </div>
+          </a>
+        
+        
+          
+          <a href="../troubleshooting/" class="md-footer__link md-footer__link--next" aria-label="Next: Troubleshooting">
+            <div class="md-footer__title">
+              <span class="md-footer__direction">
+                Next
+              </span>
+              <div class="md-ellipsis">
+                Troubleshooting
+              </div>
+            </div>
+            <div class="md-footer__button md-icon">
+              
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4 11v2h12l-5.5 5.5 1.42 1.42L19.84 12l-7.92-7.92L10.5 5.5 16 11z"/></svg>
+            </div>
+          </a>
+        
+      </nav>
+    
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "..", "features": ["content.code.copy", "navigation.footer", "navigation.sections", "navigation.top"], "search": "../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../assets/javascripts/bundle.79ae519e.min.js"></script>
+      
+    
+  </body>
+</html>

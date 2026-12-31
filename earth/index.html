@@ -1,0 +1,1574 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Query Zarr arrays from PostgreSQL and calculate spatial statistics with PostGIS.">
+      
+      
+      
+        <link rel="canonical" href="https://hamzampsy.github.io/pg_zarr/earth/">
+      
+      
+        <link rel="prev" href="../connect/">
+      
+      
+        <link rel="next" href="../performance/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.1">
+    
+    
+      
+        <title>Sentinel and ERA5 examples - pg_zarr</title>
+      
+    
+    
+      <link rel="stylesheet" href="../assets/stylesheets/main.484c7ddc.min.css">
+      
+        
+        <link rel="stylesheet" href="../assets/stylesheets/palette.ab4e12ef.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+    
+    
+      <link rel="stylesheet" href="../styles.css">
+    
+    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="teal" data-md-color-accent="deep-orange">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#country-administrative-region-and-field-statistics-from-earth-observation-data" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href=".." title="pg_zarr" class="md-header__button md-logo" aria-label="pg_zarr" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M10 4v4h4V4zm6 0v4h4V4zm0 6v4h4v-4zm0 6v4h4v-4zm-2 4v-4h-4v4zm-6 0v-4H4v4zm0-6v-4H4v4zm0-6V4H4v4zm2 6h4v-4h-4zM4 2h16a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H4c-1.08 0-2-.9-2-2V4a2 2 0 0 1 2-2"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            pg_zarr
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Sentinel and ERA5 examples
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+    
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href=".." title="pg_zarr" class="md-nav__button md-logo" aria-label="pg_zarr" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M10 4v4h4V4zm6 0v4h4V4zm0 6v4h4v-4zm0 6v4h4v-4zm-2 4v-4h-4v4zm-6 0v-4H4v4zm0-6v-4H4v4zm0-6V4H4v4zm2 6h4v-4h-4zM4 2h16a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H4c-1.08 0-2-.9-2-2V4a2 2 0 0 1 2-2"/></svg>
+
+    </a>
+    pg_zarr
+  </label>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href=".." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    What pg_zarr does
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2" >
+        
+          
+          <label class="md-nav__link" for="__nav_2" id="__nav_2_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Installation
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_2_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Installation
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../install/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Local PostgreSQL
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../docker/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Docker and Podman
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    First queries
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    First queries
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../first-query/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Read weather over HTTPS or S3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../parcels/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Calculate parcel averages
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../connect/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Connect your own array
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_4" id="__nav_4_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Working with large datasets
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_4">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Working with large datasets
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Sentinel and ERA5 examples
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Sentinel and ERA5 examples
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#prerequisites" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Prerequisites
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#direct-https-benchmark" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Direct HTTPS benchmark
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Direct HTTPS benchmark">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#measured-https-queries" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Measured HTTPS queries
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#how-much-does-one-time-selection-cost" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        How much does one time selection cost?
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#local-window-examples" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Local window examples
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Local window examples">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#bring-your-own-areas" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Bring your own areas
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#calculate-ndvi-across-a-tile-boundary" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Calculate NDVI across a tile boundary
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#interpret-the-measurements" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Interpret the measurements
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#how-the-query-scales" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        How the query scales
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="How the query scales">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#repeat-a-local-benchmark" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Repeat a local benchmark
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#measured-examples" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Measured examples
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Measured examples">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#same-input-three-runs-per-build" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Same input, three runs per build
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#earlier-single-run-measurements" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Earlier single-run measurements
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../performance/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Measure chunk reads
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Reference
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Reference
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../usage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    SQL, storage and formats
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../troubleshooting/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Troubleshooting
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../development/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Build and test
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="https://github.com/HamzaMPSY/pg_zarr/tree/main" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Source on GitHub
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#prerequisites" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Prerequisites
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#direct-https-benchmark" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Direct HTTPS benchmark
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Direct HTTPS benchmark">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#measured-https-queries" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Measured HTTPS queries
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#how-much-does-one-time-selection-cost" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        How much does one time selection cost?
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#local-window-examples" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Local window examples
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Local window examples">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#bring-your-own-areas" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Bring your own areas
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#calculate-ndvi-across-a-tile-boundary" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Calculate NDVI across a tile boundary
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#interpret-the-measurements" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Interpret the measurements
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#how-the-query-scales" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        How the query scales
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="How the query scales">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#repeat-a-local-benchmark" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Repeat a local benchmark
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#measured-examples" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Measured examples
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Measured examples">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#same-input-three-runs-per-build" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Same input, three runs per build
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#earlier-single-run-measurements" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Earlier single-run measurements
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+
+<h1 id="country-administrative-region-and-field-statistics-from-earth-observation-data">Country, administrative region and field statistics from Earth observation data<a class="headerlink" href="#country-administrative-region-and-field-statistics-from-earth-observation-data" title="Permanent link">&para;</a></h1>
+<p>Use the <a href="#direct-https-benchmark">direct HTTPS benchmark</a> to measure PostgreSQL queries against remote Zarr objects. The <a href="#local-window-examples">calibrated imagery examples</a> calculate NDVI and terrain-corrected radar statistics using temporary local windows. Both workflows use public read access without a cloud account.</p>
+<h2 id="prerequisites">Prerequisites<a class="headerlink" href="#prerequisites" title="Permanent link">&para;</a></h2>
+<p>Use a non-root account with <a href="../install/">pg_zarr and PostGIS installed</a> for the PostgreSQL selected by <code>pg_config</code>. Install <a href="https://docs.astral.sh/uv/">uv</a> for the pinned Python dependencies. Start from the repository root. Each run starts a disposable database on a private Unix socket and removes it on exit. The script writes JSON to stdout and progress to stderr. Choose new output filenames to avoid overwriting results with shell redirection.</p>
+<h2 id="direct-https-benchmark">Direct HTTPS benchmark<a class="headerlink" href="#direct-https-benchmark" title="Permanent link">&para;</a></h2>
+<p>Rebuild and install the extension from this revision before running the <a href="https://github.com/HamzaMPSY/pg_zarr/blob/main/examples/earth/https.py">benchmark</a>. The Zarr servers point directly to public HTTPS roots. PostgreSQL fetches the metadata, coordinates and selected chunks. Each repetition issues fresh queries. There is no local Zarr copy, loopback proxy or fallback. The temporary PostgreSQL instance holds catalog entries and query results.</p>
+<div class="highlight"><pre><span></span><code>uv<span class="w"> </span>run<span class="w"> </span>--python<span class="w"> </span><span class="m">3</span>.11<span class="w"> </span>--script<span class="w"> </span>examples/earth/https.py<span class="w"> </span>--repeat<span class="w"> </span><span class="m">3</span><span class="w"> </span>&gt;<span class="w"> </span>remote-results.json
+
+<span class="c1"># Select a smaller workload</span>
+uv<span class="w"> </span>run<span class="w"> </span>--python<span class="w"> </span><span class="m">3</span>.11<span class="w"> </span>--script<span class="w"> </span>examples/earth/https.py<span class="w"> </span>--cases<span class="w"> </span>fields<span class="w"> </span>weather<span class="w"> </span>--fields<span class="w"> </span><span class="m">100</span><span class="w"> </span>--hours<span class="w"> </span><span class="m">1</span>
+</code></pre></div>
+<p>The defaults cover all four cases, 1,000 fields, three hours and one pass. Choose 1–5 repetitions. The timer includes SQL execution, network reads and fetching and merging results. It excludes starting PostgreSQL, obtaining boundaries, preparing EWKB and independent verification. Provider or operating-system caches can affect repeated timings. The report shows each SQL scan, including the total number of FDW object GETs, the subset for data chunks and the encoded object bytes. These exclude transport overhead. The <a href="https://github.com/HamzaMPSY/pg_zarr/blob/main/examples/earth/https_reference.py">reference checks</a> fetch additional objects outside the timer.</p>
+<ul>
+<li><strong>radar</strong> reads <a href="https://stac.browser.user.eopf.eodc.eu/collections/sentinel-1-l1-grd/items/S1C_IW_GRDH_1SDV_20260831T054908_20260831T054933_009235_012594_EF8F">Sentinel-1 VV GRD</a> in sensor coordinates. The 2,048 × 2,048 window uses half-open index ranges [8192, 10240) on azimuth time and [12288, 14336) on ground range. The query captures the aggregate and <code>EXPLAIN ANALYZE</code> counters in one scan. Geographic polygon statistics require a geocoded radar product.</li>
+<li><strong>fields</strong> and <strong>areas</strong> query the <a href="https://stac.browser.user.eopf.eodc.eu/collections/sentinel-2-l2a/items/S2C_MSIL2A_20260625T103621_N0512_R008_T31UFU_20260625T140409">Sentinel-2 L2A red band</a> at 10 m. The STAC item declares EPSG:32631. The verifier checks both coordinate vectors against that grid. The large polygon and multipart fixture are split at easting 681,920 m, a chunk edge between centers, to respect the ten-million-candidate limit per batch. The output merges counts and sums across the split.</li>
+<li>Both satellite tests measure raw unsigned digital numbers (DN), including zeros. They do not apply cloud masks or radiometric calibration. These values cannot be interpreted as NDVI or terrain-corrected VV. The <a href="https://zarr.eopf.copernicus.eu/services.html">EOPF sample service</a> hosts the native Zarr products. The pinned objects may change or expire.</li>
+<li><strong>weather</strong> queries <a href="https://github.com/google-research/arco-era5">ERA5</a> hourly 2 m air temperature in kelvin directly on the geographic grid for the Netherlands and twelve provinces. The start is August 12, 2024 at noon UTC. Select 1–24 hours. These outlines lie east of Greenwich within the source's 0–360° longitude domain.</li>
+</ul>
+<p>For a separate rectangular check in a development database, use the <a href="https://github.com/HamzaMPSY/pg_zarr/blob/main/examples/earth/remote.sql">SQL script</a>. Both commands access the same public Google Cloud Storage objects. The second uses the S3 client with anonymous path-style requests over HTTPS.</p>
+<div class="highlight"><pre><span></span><code>psql<span class="w"> </span>-X<span class="w"> </span>-f<span class="w"> </span>examples/earth/remote.sql
+psql<span class="w"> </span>-X<span class="w"> </span>-v<span class="w"> </span><span class="nv">use_s3</span><span class="o">=</span><span class="nb">true</span><span class="w"> </span>-f<span class="w"> </span>examples/earth/remote.sql
+</code></pre></div>
+<h3 id="measured-https-queries">Measured HTTPS queries<a class="headerlink" href="#measured-https-queries" title="Permanent link">&para;</a></h3>
+<p>These measurements are a baseline from an earlier development build. They used PostgreSQL 14.13 and PostGIS 3.5.3 on ARM64 macOS, development build. The values below are medians of three passes per input. GETs and encoded bytes are per pass. All 1,042 region or window results matched independent source decodes.</p>
+<table>
+<thead>
+<tr>
+<th>Remote workload</th>
+<th style="text-align: right;">Median</th>
+<th style="text-align: right;">All GETs</th>
+<th style="text-align: right;">Data GETs</th>
+<th style="text-align: right;">Encoded bytes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Sentinel-1 VV, 4,194,304 native samples</td>
+<td style="text-align: right;">8.12 s</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">5,197,380</td>
+</tr>
+<tr>
+<td>Sentinel-2 B04, 1,000 Dutch fields</td>
+<td style="text-align: right;">15.82 s</td>
+<td style="text-align: right;">7</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">20,495,201</td>
+</tr>
+<tr>
+<td>Sentinel-2 B04, polygon with hole and multipart area</td>
+<td style="text-align: right;">26.60 s</td>
+<td style="text-align: right;">13</td>
+<td style="text-align: right;">7</td>
+<td style="text-align: right;">26,775,958</td>
+</tr>
+<tr>
+<td>ERA5, Netherlands and 12 provinces, 12 UTC</td>
+<td style="text-align: right;">4.78 s</td>
+<td style="text-align: right;">39</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">2,405,265</td>
+</tr>
+<tr>
+<td>Same regions, 13 UTC</td>
+<td style="text-align: right;">4.60 s</td>
+<td style="text-align: right;">39</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">2,407,121</td>
+</tr>
+<tr>
+<td>Same regions, 14 UTC</td>
+<td style="text-align: right;">4.73 s</td>
+<td style="text-align: right;">39</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">2,407,336</td>
+</tr>
+</tbody>
+</table>
+<p>The polygon with a hole covered 12,106,038 centers and the multipart area covered 379. The three combined times were 25.8142, 27.5831 and 26.5968 seconds. Splitting at a column boundary tightened the two envelopes enough to skip two of the nine data chunks intersecting the original envelope. Each ERA5 hour spent 38 of its 39 GETs on metadata and coordinates, including the time axis. The first 12 UTC run took 10.23 seconds. Network latency can vary substantially.</p>
+<p>These direct reads and the local examples below use different products, masks and timing boundaries. Compare runs with matching stores, variables, regions and selectors.</p>
+<h3 id="how-much-does-one-time-selection-cost">How much does one time selection cost?<a class="headerlink" href="#how-much-does-one-time-selection-cost" title="Permanent link">&para;</a></h3>
+<p>An ERA5 hour is a single global data chunk. On this store, reading the entire
+time axis took another 20 requests. For a zonal query that selects one hour by
+index, pg_zarr now reads just the time chunk containing that hour. It also checks
+independent format markers concurrently within the server's limits.</p>
+<p>To repeat the comparison, install each build in turn and run this command on
+the same machine. Give the output files different names.</p>
+<div class="highlight"><pre><span></span><code>uv<span class="w"> </span>run<span class="w"> </span>--python<span class="w"> </span><span class="m">3</span>.11<span class="w"> </span>--script<span class="w"> </span>examples/earth/https.py<span class="w"> </span>--cases<span class="w"> </span>weather<span class="w"> </span>--hours<span class="w"> </span><span class="m">3</span><span class="w"> </span>--repeat<span class="w"> </span><span class="m">3</span><span class="w"> </span>&gt;<span class="w"> </span>weather.json
+</code></pre></div>
+<p>We reran the earlier code and the optimized code against the same HTTPS
+objects. Each query covered the Netherlands and all twelve provinces. The
+table shows the median of three runs per hour on the same PostgreSQL 14
+development setup as above.</p>
+<table>
+<thead>
+<tr>
+<th>12 August 2024</th>
+<th style="text-align: right;">Earlier build</th>
+<th style="text-align: right;">Optimized build</th>
+<th style="text-align: right;">Earlier GETs</th>
+<th style="text-align: right;">Optimized GETs</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>12 UTC</td>
+<td style="text-align: right;">3.4522 s</td>
+<td style="text-align: right;">3.8361 s</td>
+<td style="text-align: right;">39</td>
+<td style="text-align: right;">20</td>
+</tr>
+<tr>
+<td>13 UTC</td>
+<td style="text-align: right;">4.8077 s</td>
+<td style="text-align: right;">3.7440 s</td>
+<td style="text-align: right;">39</td>
+<td style="text-align: right;">20</td>
+</tr>
+<tr>
+<td>14 UTC</td>
+<td style="text-align: right;">4.8165 s</td>
+<td style="text-align: right;">3.7118 s</td>
+<td style="text-align: right;">39</td>
+<td style="text-align: right;">20</td>
+</tr>
+</tbody>
+</table>
+<p>All 39 region and hour results matched across builds and passed the independent
+check. The median across nine runs fell from <strong>4.8077 s to 3.7448 s</strong>. Noon
+was slower in this run. Network timing varies. Each query used 16 metadata
+requests, three coordinate requests and one data request, saving 19 requests
+and 67,521 encoded bytes. The data chunk itself stayed the same size.</p>
+<p>The <a href="../first-query/">rectangular SQL example</a> already skipped the time values.
+Its request count is separate from this polygon comparison.</p>
+<h2 id="local-window-examples">Local window examples<a class="headerlink" href="#local-window-examples" title="Permanent link">&para;</a></h2>
+<div class="highlight"><pre><span></span><code><span class="c1"># Verify tile boundaries, holes, missing data and input validation without downloading any geodata.</span>
+uv<span class="w"> </span>run<span class="w"> </span>--python<span class="w"> </span><span class="m">3</span>.11<span class="w"> </span>--script<span class="w"> </span>examples/earth/run.py<span class="w"> </span>--self-check
+
+<span class="c1"># Three hourly temperatures for the Netherlands and twelve provinces.</span>
+uv<span class="w"> </span>run<span class="w"> </span>--python<span class="w"> </span><span class="m">3</span>.11<span class="w"> </span>--script<span class="w"> </span>examples/earth/run.py<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--case<span class="w"> </span>netherlands<span class="w"> </span>--start<span class="w"> </span><span class="m">2024</span>-08-12T12:00:00Z<span class="w"> </span>--hours<span class="w"> </span><span class="m">3</span><span class="w"> </span>--verify<span class="w"> </span>&gt;<span class="w"> </span>weather.json
+
+<span class="c1"># One country and nine districts, independently for radar and optical imagery.</span>
+uv<span class="w"> </span>run<span class="w"> </span>--python<span class="w"> </span><span class="m">3</span>.11<span class="w"> </span>--script<span class="w"> </span>examples/earth/run.py<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--case<span class="w"> </span>san-marino<span class="w"> </span>--verify<span class="w"> </span>&gt;<span class="w"> </span>san-marino.json
+
+<span class="c1"># Dutch crop and grassland parcels. Try 100 first.</span>
+uv<span class="w"> </span>run<span class="w"> </span>--python<span class="w"> </span><span class="m">3</span>.11<span class="w"> </span>--script<span class="w"> </span>examples/earth/run.py<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--case<span class="w"> </span>fields<span class="w"> </span>--fields<span class="w"> </span><span class="m">1000</span><span class="w"> </span>--verify<span class="w"> </span>&gt;<span class="w"> </span>fields.json
+</code></pre></div>
+<p>The first invocation downloads the Python environment. Live cases require internet access and the public services can change. The machine running PostgreSQL needs HTTPS access to Google Cloud Storage for ERA5. The satellite adapter requests a short-lived read token from Microsoft Planetary Computer. It reads ranges of source GeoTIFFs and writes no signed links to the report.</p>
+<h3 id="bring-your-own-areas">Bring your own areas<a class="headerlink" href="#bring-your-own-areas" title="Permanent link">&para;</a></h3>
+<p>Pass a local RFC 7946 GeoJSON Polygon, MultiPolygon, Feature or FeatureCollection in longitude, latitude order. Use unique feature IDs. Missing IDs default to one-based file position. Include holes in polygon interiors. Use up to 4,096 non-empty, valid 2D polygons within 16 MiB of GeoJSON. Split antimeridian crossings first. This example computes statistics for areas. Lines and points require different sampling rules.</p>
+<div class="highlight"><pre><span></span><code><span class="c1"># The included file has a large area with a hole and a disjoint two-part area.</span>
+uv<span class="w"> </span>run<span class="w"> </span>--python<span class="w"> </span><span class="m">3</span>.11<span class="w"> </span>--script<span class="w"> </span>examples/earth/run.py<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--case<span class="w"> </span>custom<span class="w"> </span>--geojson<span class="w"> </span>examples/earth/areas.geojson<span class="w"> </span>--products<span class="w"> </span>s1<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--s1-item<span class="w"> </span>S1A_IW_GRDH_1SDV_20240831T172528_20240831T172553_055460_06C3E8_rtc<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--tile-size<span class="w"> </span><span class="m">2048</span><span class="w"> </span>--verify<span class="w"> </span>&gt;<span class="w"> </span>areas.json
+
+<span class="c1"># For weather alone, supply your own file and the first UTC hour.</span>
+uv<span class="w"> </span>run<span class="w"> </span>--python<span class="w"> </span><span class="m">3</span>.11<span class="w"> </span>--script<span class="w"> </span>examples/earth/run.py<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--case<span class="w"> </span>custom<span class="w"> </span>--geojson<span class="w"> </span>regions.geojson<span class="w"> </span>--products<span class="w"> </span>weather<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--start<span class="w"> </span><span class="m">2024</span>-08-12T12:00:00Z<span class="w"> </span>--hours<span class="w"> </span><span class="m">2</span><span class="w"> </span>--verify<span class="w"> </span>&gt;<span class="w"> </span>regions.json
+</code></pre></div>
+<p>For optical data use <code>--products s2 --s2-item ITEM_ID</code>. To request all sources, use <code>--products s1 s2 weather</code> with both item IDs. Choose items covering your area from the <a href="https://planetarycomputer.microsoft.com/explore">Planetary Computer catalog</a>. The <a href="https://github.com/HamzaMPSY/pg_zarr/blob/main/examples/earth/run.py">presets</a> include working IDs. With <code>--case custom</code> the combined feature envelope determines the satellite window. Adding <code>--geojson</code> to a built-in satellite preset appends regions but keeps the preset window. Split distant groups into separate runs. Use one radar scene per run. For optical mosaics, supply multiple item IDs as shown below.</p>
+<p>The geometries stay on the machine. Which remote objects and byte ranges are fetched may reveal the area of interest. Use <code>--keep-zarr NEW_DIRECTORY</code> to retain the temporary v2 grids. Each report layer then supplies its store directory. Inside a store, e.g. <code>r0_c0/value</code> is the first tile's value array with sibling <code>x</code> and <code>y</code> coordinates. Use <a href="https://github.com/HamzaMPSY/pg_zarr/blob/main/examples/earth/zonal.py">the table definition</a> to read a retained tile. An interrupted run may leave an incomplete retained directory. Use a fresh directory on retry.</p>
+<h3 id="calculate-ndvi-across-a-tile-boundary">Calculate NDVI across a tile boundary<a class="headerlink" href="#calculate-ndvi-across-a-tile-boundary" title="Permanent link">&para;</a></h3>
+<p>The <a href="https://github.com/HamzaMPSY/pg_zarr/blob/main/examples/earth/seam.geojson">seam example</a> has four polygons near Amsterdam. One crosses both tiles, one lies inside their overlap and the others lie on opposite sides. The first command uses the pinned pair. The second runs the same case with explicit item IDs, so you can substitute your own areas and tiles.</p>
+<div class="highlight"><pre><span></span><code>uv<span class="w"> </span>run<span class="w"> </span>--python<span class="w"> </span><span class="m">3</span>.11<span class="w"> </span>--script<span class="w"> </span>examples/earth/run.py<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--case<span class="w"> </span>mosaic<span class="w"> </span>--verify<span class="w"> </span>&gt;<span class="w"> </span>mosaic.json
+
+uv<span class="w"> </span>run<span class="w"> </span>--python<span class="w"> </span><span class="m">3</span>.11<span class="w"> </span>--script<span class="w"> </span>examples/earth/run.py<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--case<span class="w"> </span>custom<span class="w"> </span>--geojson<span class="w"> </span>examples/earth/seam.geojson<span class="w"> </span>--products<span class="w"> </span>s2<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--s2-item<span class="w"> </span>S2B_MSIL2A_20240812T104629_R051_T31UEU_20240812T134520<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--s2-item<span class="w"> </span>S2B_MSIL2A_20240812T104629_R051_T31UFU_20240812T134520<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--verify<span class="w"> </span>&gt;<span class="w"> </span>explicit.json
+</code></pre></div>
+<p><strong>Order matters.</strong> At each center the first finite NDVI wins after each scene's calibration and mask. Later scenes can fill a masked pixel. If every sample there is invalid the center contributes to <code>count</code> only. Each center occurs once in the mosaic. The report records the scene order, offsets, valid pixels and contributed pixels under <code>source.scenes</code>. The field <code>source.overlap_pixels</code> counts positions covered by two or more windows before masking.</p>
+<p>Use 2–8 distinct Sentinel-2 L2A items from one datatake and timestamp. With <code>--case mosaic</code>, omit <code>--s2-item</code> to use the pinned pair or supply the complete replacement list. Adding <code>--geojson FILE</code> replaces the four example polygons.</p>
+<p>Each scene must intersect the requested envelope. All inputs must share a UTM CRS and north-up 10 m grid, with whole-pixel offsets. The joined rectangle must have no gaps. The combined input windows and output grid are each limited to 25 million pixels. The adapter checks the layout before reading pixel arrays. It reads one scene at a time and holds the combined result in memory. Areas extending outside the mosaic can still have partial coverage.</p>
+<h2 id="interpret-the-measurements">Interpret the measurements<a class="headerlink" href="#interpret-the-measurements" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong><a href="https://planetarycomputer.microsoft.com/api/stac/v1/collections/sentinel-1-rtc">Sentinel-1 RTC</a></strong> uses VV gamma naught in linear power. The result averages linear values. Nodata and nonfinite samples are excluded.</li>
+<li><strong><a href="https://planetarycomputer.microsoft.com/dataset/sentinel-2-l2a">Sentinel-2 L2A</a></strong> uses same-grid 10 m red B04 and near-infrared B08. The adapter reads <a href="https://sentiwiki.copernicus.eu/web/s2-products">BOA offsets and quantification</a> from the product metadata and calculates NDVI per pixel. It retains valid DN, nonnegative reflectance and a positive denominator. Each native 20 m scene classification label covers four 10 m cells. The example keeps classes 4, 5 and 6 (vegetation, bare or nonvegetated surfaces, and water). This policy affects the average. It does not isolate cropland or guarantee cloud-free pixels.</li>
+<li><strong><a href="https://github.com/google-research/arco-era5">Google ARCO ERA5</a></strong> supplies hourly 2 m air temperature in kelvin. Subtract 273.15 for Celsius. The FDW reads the original global v2 array directly over HTTPS with an indexed time selection. The adapter checks returned timestamps, maps east-positive longitude to the conventional signed range and preserves the quarter-degree cell centers. It writes only the selected regional window to local Zarr with an explicit geographic CRS for the common zonal query. The remote object layout requires a global data chunk per hour even for tiny regions. Select 1–24 finalized hours, up to 2 million returned cells in total.</li>
+<li><strong>Boundaries</strong> come from <a href="https://www.pdok.nl/ogc-apis/-/article/bestuurlijke-gebieden">Dutch Kadaster administrative areas</a> and the <a href="https://www.pdok.nl/ogc-apis/-/article/basisregistratie-gewaspercelen-brp-">RVO BRP parcel service</a>. The fields case takes the first complete arable or grassland polygons in the window, up to 1,000 across eight pages. These live sources change. The test used 2025 field boundaries on 2024 imagery, so the result describes samples inside those outlines and makes no claim about crops that season.</li>
+<li><strong>San Marino</strong> uses <a href="https://www.geoboundaries.org/api/current/gbOpen/SMR/ADM0/">geoBoundaries ADM0</a> derived from Istat 2026 (CC BY 4.0) and <a href="https://www.geoboundaries.org/api/current/gbOpen/SMR/ADM1/">ADM1</a> from <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a> and Wambacher, 2017 (ODbL 1.0). The code pins both snapshot URLs. The country and district outlines differ slightly. Calculate the country independently. Adding district counts can also double-count centers on shared boundaries.</li>
+</ul>
+<p>The satellite data are derived from modified Copernicus Sentinel data (2024). ERA5 is produced by ECMWF for the Copernicus Climate Change Service. See the source catalogs for attribution and use conditions. The repository contains code and illustrative custom geometry. Live datasets are fetched at runtime.</p>
+<h2 id="how-the-query-scales">How the query scales<a class="headerlink" href="#how-the-query-scales" title="Permanent link">&para;</a></h2>
+<p>The batch reducer decodes runs directly from each chunk. For large sets of centers, PostGIS checks the bounding rectangles of up to 64 groups. A rectangle that is entirely covered or disjoint settles every center in that group. The query checks individual centers in mixed or degenerate groups, including groups touching holes. Small sets use the point test directly.</p>
+<p>Each native raster window is partitioned by disjoint pixel indexes, preserving the original center coordinates across tile edges. The adapter writes up to 256 × 256 pixels per Zarr chunk. Each tile uses the existing <a href="../usage/#calculate-statistics-for-many-polygons">batch function</a> with CF decoding. <code>ST_Covers</code> includes boundary centers. All reductions are unweighted by surface area. For a regional average, the runner divides the sum of valid pixel values across tiles by the sum of their valid counts.</p>
+<p><code>count</code> includes masked centers, <code>valid_count</code> excludes them. With zero valid values the sum, mean and extrema are null. A field can contain no center. <code>coverage</code> describes the polygon relative to the rectangular grid footprint (<code>full</code>, <code>partial</code> or <code>outside</code>). It is independent of cloud, radar or other masks. A partial result only describes the part inside that window.</p>
+<p>The satellite adapter bounds each native window at 25 million pixels. Source windows and masks must fit in client memory. Tiling bounds SQL work and does not make the source read unlimited. Choose <code>--tile-size</code> between 64 and 3072, default 1024. The script limits each grid to 4,096 tiles and splits batches by candidate cells, region count, EWKB size and possible chunk memberships. The extension's 10-million-cell limit remains in effect per batch.</p>
+<h3 id="repeat-a-local-benchmark">Repeat a local benchmark<a class="headerlink" href="#repeat-a-local-benchmark" title="Permanent link">&para;</a></h3>
+<p>Add <code>--repeat 3</code> to the custom Sentinel-1 command above. The runner downloads one input grid, writes a fresh Zarr store for each repetition and checks that every region summary is identical. It reports the individual times in <code>zarr_and_sql_runs</code> and their median in <code>zarr_and_sql_seconds</code>. Use 1–20 repetitions. Only the first store is retained with <code>--keep-zarr</code>. Use <code>--verify</code> to additionally compare the summaries to the unsplit grid.</p>
+<h2 id="measured-examples">Measured examples<a class="headerlink" href="#measured-examples" title="Permanent link">&para;</a></h2>
+<h3 id="same-input-three-runs-per-build">Same input, three runs per build<a class="headerlink" href="#same-input-three-runs-per-build" title="Permanent link">&para;</a></h3>
+<p>On PostgreSQL 14.13 and PostGIS 3.5.3 (ARM64 macOS, unoptimized development builds), the custom Sentinel-1 case used the same 3,368 × 3,927 float32 grid, polygons and 2,048-pixel tiles for every run. Timings include writing the local stores, projection, SQL and merging. They exclude downloads, database startup and independent verification.</p>
+<table>
+<thead>
+<tr>
+<th>Build</th>
+<th>Local Zarr + SQL runs</th>
+<th style="text-align: right;">Median</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Previous build at <code>c787131</code></td>
+<td>36.770, 38.144, 36.711 s</td>
+<td style="text-align: right;">36.770 s</td>
+</tr>
+<tr>
+<td>Direct decoding and block coverage</td>
+<td>5.067, 5.309, 5.582 s</td>
+<td style="text-align: right;">5.309 s</td>
+</tr>
+</tbody>
+</table>
+<p>The median speedup was <strong>6.9×</strong> for this workload. The polygon with a hole covered 12,106,038 centers with mean VV 0.16621549486. The multipart area covered 379 centers. All output statistics matched exactly across builds. The little-endian float32 input SHA-256 was <code>7ed42f98a2c17458272236591bb5e0a1d885c596708138868ca868b4a775dd21</code>. To compare versions, use the current runner with each extension installed in turn and confirm matching input hashes. The number of mixed blocks depends on the polygon and grid. Small or intricate polygons can require point checks for most centers.</p>
+<p>The two-tile Sentinel-2 example took <strong>0.472 s</strong> median for the same local stages (0.510, 0.468 and 0.472 s). The 362 × 1,808 output grid has 354,036 positions shared by both tiles. The west tile supplied 496,524 valid values and the east tile supplied 154,079, including 368 masked in the western overlap. The crossing polygon contained 580,708 centers and 577,508 valid samples with mean NDVI −0.09367837. Changing priority can change that mean.</p>
+<p>The same build also processed 1,000 Dutch fields in 1.355 s for VV and 1.433 s for NDVI. Each product had 973 fields with valid centers. Three Netherlands ERA5 layers took 0.199–0.266 s per hour for the country and its twelve provinces. These are single runs of the local stages. The global ERA5 retrieval and direct source checks are outside the timer.</p>
+<h3 id="earlier-single-run-measurements">Earlier single-run measurements<a class="headerlink" href="#earlier-single-run-measurements" title="Permanent link">&para;</a></h3>
+<p>Local PostgreSQL 14.13, PostGIS 3.5.3, ARM64 macOS, development build. <code>--verify</code> independently tested every region against the unsplit grid using Shapely and NumPy. For ERA5 it also compared the returned samples with an independent Blosc decode of the global source chunk. These are single runs with variable machine load. Timings include local tile writing, projection, PostgreSQL scans and result merging. They exclude remote downloads, database startup and independent checks.</p>
+<table>
+<thead>
+<tr>
+<th>Case</th>
+<th>Input</th>
+<th>Result</th>
+<th style="text-align: right;">Zarr + SQL</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>San Marino and 9 districts</td>
+<td>Sentinel-1, July 28 2024</td>
+<td>Country mean VV 0.203936 across 610,709 centers</td>
+<td style="text-align: right;">13.35 s</td>
+</tr>
+<tr>
+<td>Same outlines</td>
+<td>Sentinel-2, July 28 2024</td>
+<td>Country mean NDVI 0.473320 across 610,616 valid centers</td>
+<td style="text-align: right;">14.92 s</td>
+</tr>
+<tr>
+<td>100 Dutch fields</td>
+<td>VV on Aug 31 and NDVI on Aug 12 2024</td>
+<td>99 fields with samples per product</td>
+<td style="text-align: right;">3.95 s / 3.52 s</td>
+</tr>
+<tr>
+<td>1,000 Dutch fields</td>
+<td>Same two scenes</td>
+<td>973 fields with samples per product</td>
+<td style="text-align: right;">10.86 s / 11.85 s</td>
+</tr>
+<tr>
+<td>Custom polygon with a hole and a MultiPolygon</td>
+<td>Sentinel-1, Aug 31 2024</td>
+<td>12,106,038 and 379 covered centers respectively</td>
+<td style="text-align: right;">77.24 s</td>
+</tr>
+<tr>
+<td>Netherlands and 12 provinces</td>
+<td>ERA5, Aug 12 2024 at 12, 13 and 14 UTC</td>
+<td>Country means 300.3945, 301.3860 and 302.1195 K across 86 centers each</td>
+<td style="text-align: right;">0.46–0.80 s per hour</td>
+</tr>
+</tbody>
+</table>
+<p>For a standalone FDW check run <a href="https://github.com/HamzaMPSY/pg_zarr/blob/main/examples/earth/remote.sql">remote.sql</a> with psql in a development database as a role allowed to define HTTPS servers. It rolls back its catalog changes. The rectangular filter is wider than the Netherlands. It selected one data chunk out of 1,323,648 and returned 357 centers, with 15 metadata reads, two coordinate reads and one 2,329,659-byte temperature read per scan. The plan and result query each perform a scan. Projecting timestamps in the Python workflow also reads time coordinates.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+    
+      
+      <nav class="md-footer__inner md-grid" aria-label="Footer" >
+        
+          
+          <a href="../connect/" class="md-footer__link md-footer__link--prev" aria-label="Previous: Connect your own array">
+            <div class="md-footer__button md-icon">
+              
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+            </div>
+            <div class="md-footer__title">
+              <span class="md-footer__direction">
+                Previous
+              </span>
+              <div class="md-ellipsis">
+                Connect your own array
+              </div>
+            </div>
+          </a>
+        
+        
+          
+          <a href="../performance/" class="md-footer__link md-footer__link--next" aria-label="Next: Measure chunk reads">
+            <div class="md-footer__title">
+              <span class="md-footer__direction">
+                Next
+              </span>
+              <div class="md-ellipsis">
+                Measure chunk reads
+              </div>
+            </div>
+            <div class="md-footer__button md-icon">
+              
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4 11v2h12l-5.5 5.5 1.42 1.42L19.84 12l-7.92-7.92L10.5 5.5 16 11z"/></svg>
+            </div>
+          </a>
+        
+      </nav>
+    
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "..", "features": ["content.code.copy", "navigation.footer", "navigation.sections", "navigation.top"], "search": "../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../assets/javascripts/bundle.79ae519e.min.js"></script>
+      
+    
+  </body>
+</html>
