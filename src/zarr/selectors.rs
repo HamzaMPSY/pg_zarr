@@ -261,6 +261,13 @@ impl BoundDimensionSelectors {
         self.by_axis.get(axis).is_some_and(Option::is_some)
     }
 
+    pub(crate) fn exact_index(&self, axis: usize) -> Option<usize> {
+        match self.by_axis.get(axis)? {
+            Some(DimensionSelector::Index(index)) => Some(*index),
+            _ => None,
+        }
+    }
+
     pub(crate) fn resolve(
         &self,
         shape: &[u64],

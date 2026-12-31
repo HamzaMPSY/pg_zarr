@@ -48,6 +48,40 @@ The polygon with a hole covered 12,106,038 centers and the multipart area covere
 
 These direct reads and the local examples below use different products, masks and timing boundaries. Compare runs with matching stores, variables, regions and selectors.
 
+### How much does one time selection cost?
+
+An ERA5 hour is a single global data chunk. On this store, reading the entire
+time axis took another 20 requests. For a zonal query that selects one hour by
+index, pg_zarr now reads just the time chunk containing that hour. It also checks
+independent format markers concurrently within the server's limits.
+
+To repeat the comparison, install each build in turn and run this command on
+the same machine. Give the output files different names.
+
+```sh
+uv run --python 3.11 --script examples/earth/https.py --cases weather --hours 3 --repeat 3 > weather.json
+```
+
+We reran the earlier code and the optimized code against the same HTTPS
+objects. Each query covered the Netherlands and all twelve provinces. The
+table shows the median of three runs per hour on the same PostgreSQL 14
+development setup as above.
+
+| 12 August 2024 | Earlier build | Optimized build | Earlier GETs | Optimized GETs |
+| --- | ---: | ---: | ---: | ---: |
+| 12 UTC | 3.4522 s | 3.8361 s | 39 | 20 |
+| 13 UTC | 4.8077 s | 3.7440 s | 39 | 20 |
+| 14 UTC | 4.8165 s | 3.7118 s | 39 | 20 |
+
+All 39 region and hour results matched across builds and passed the independent
+check. The median across nine runs fell from **4.8077 s to 3.7448 s**. Noon
+was slower in this run. Network timing varies. Each query used 16 metadata
+requests, three coordinate requests and one data request, saving 19 requests
+and 67,521 encoded bytes. The data chunk itself stayed the same size.
+
+The [rectangular SQL example](first-query.md) already skipped the time values.
+Its request count is separate from this polygon comparison.
+
 ## Local window examples
 
 ```sh

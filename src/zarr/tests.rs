@@ -1201,6 +1201,100 @@ mod tests {
         assert!(!keys.contains_key("nested/raw/0.0.1"));
     }
 
+    fn split_time_zonal_query(
+        case: &str,
+        mode: &str,
+        table_selector: Option<&str>,
+        call_selector: &str,
+        batch: bool,
+    ) -> String {
+        let server = format!("{case}_server");
+        create_http_e2e_server(&server, case, mode, "e2e.zarr");
+        create_http_time_y_x_table(case, &server, "nested/raw", false);
+        if let Some(selector) = table_selector {
+            Spi::run(&format!(
+                "ALTER FOREIGN TABLE {case} OPTIONS (ADD dimension_selectors '{selector}')"
+            ))
+            .unwrap();
+        }
+        let region = "zarr_gis.ST_AsEWKB(zarr_gis.ST_MakeEnvelope(110,20,130,40,3857))";
+        if batch {
+            format!(
+                "SELECT * FROM zarr_zonal_stats_batch('{case}', ARRAY[{region}], '{call_selector}')"
+            )
+        } else {
+            format!("SELECT * FROM zarr_zonal_stats('{case}', {region}, '{call_selector}')")
+        }
+    }
+
+    fn assert_time_chunk_gets(case: &str, full_vector: bool) {
+        let stats = http_case_stats(case);
+        let keys = stats["paths"].as_object().unwrap();
+        assert_eq!(keys["nested/time/1"], 1, "{stats}");
+        if full_vector {
+            assert_eq!(keys["nested/time/0"], 1, "{stats}");
+        } else {
+            assert!(!keys.contains_key("nested/time/0"), "{stats}");
+        }
+    }
+
+    #[pg_test]
+    fn zarr_http_zonal_time_index_and_value_selectors() {
+        install_postgis_in_test_schema();
+        create_http_e2e_wrapper();
+        let index = r#"{"time":{"index":1}}"#;
+        let value = r#"{"time":{"value":3600}}"#;
+        // The projected time column is a timestamptz. Only a pure index selection
+        // can avoid loading the other coordinate chunks.
+        for (case, table, call, batch, full_vector) in [
+            ("zt_batch", None, index, true, false),
+            ("zt_single", None, index, false, false),
+            ("zt_table", Some(index), "{}", true, false),
+            ("zt_value", None, value, true, true),
+            ("zt_mixed", Some(value), index, true, true),
+            ("zt_reverse", Some(index), value, false, true),
+        ] {
+            let query = split_time_zonal_query(case, "split_time", table, call, batch);
+            let matches = Spi::get_one::<bool>(&format!(
+                "SELECT s.count = 9 AND s.valid_count = 9 AND s.min = 111 AND s.max = 133
+                    AND s.sum = 1098 AND s.avg = 122 AND s.srid = 3857 FROM ({query}) s"
+            ))
+            .unwrap();
+            assert_eq!(matches, Some(true), "{case}");
+            assert_time_chunk_gets(case, full_vector);
+        }
+        let query = split_time_zonal_query(
+            "zt_conflict",
+            "split_time",
+            Some(r#"{"time":{"value":0}}"#),
+            index,
+            true,
+        );
+        assert_eq!(
+            Spi::get_one::<bool>(&format!(
+                "SELECT s.count = 0 AND s.valid_count = 0 AND s.avg IS NULL FROM ({query}) s"
+            ))
+            .unwrap(),
+            Some(true)
+        );
+        assert_time_chunk_gets("zt_conflict", true);
+    }
+
+    #[pg_test]
+    fn zarr_http_zonal_selected_time_validates_bytes_and_timestamp() {
+        install_postgis_in_test_schema();
+        create_http_e2e_wrapper();
+        for (mode, expected) in [
+            ("split_time_short", "expected exactly 8"),
+            ("split_time_overflow", "time conversion produced"),
+        ] {
+            let query = split_time_zonal_query(mode, mode, None, r#"{"time":{"index":1}}"#, true);
+            let error = capture_query_error(&query);
+            assert!(error.contains(expected), "{error}");
+            assert_time_chunk_gets(mode, false);
+        }
+    }
+
     #[pg_test]
     fn zarr_local_v3_sharding_range_and_rescan_cache_e2e() {
         create_local_e2e_wrapper();

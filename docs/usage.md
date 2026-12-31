@@ -138,8 +138,11 @@ Chunk execution is bounded by three optional server settings:
 Reads are prefetched in deterministic chunk order without background tasks.
 S3 and HTTP(S) use the configured read concurrency; local stores use one
 effective read at a time while retaining the same byte and cache limits.
-Direct chunks of one required coordinate vector can load concurrently within
-the count and encoded-byte limits. Decoding still follows coordinate order.
+For a remote store, pg_zarr can check the format markers of one node
+concurrently. For example, it can request both `.zarray` and `zarr.json` while
+still rejecting an array that has both. The same request and byte limits apply
+to these checks and to concurrent reads of direct coordinate chunks. Decoding
+follows coordinate order.
 The compressed cache belongs to one query execution, so bytes never cross
 roles, credentials, server changes, or queries. A rescan within the same query
 can reuse cached chunks.
@@ -316,7 +319,8 @@ options (
 );
 ```
 
-Index selectors do not download coordinate values. Value selectors compare
+An index selector alone needs no coordinate values. Projecting that coordinate
+or using a value filter can still require them. Value selectors compare
 exactly in the stored numeric coordinate domain and load only the required
 coordinate vectors; they are not decoded as timestamps, strings, or CF-packed
 values. List inputs are unordered API constraints, not output ordering hints:
@@ -717,6 +721,13 @@ ordering is required.
 value is SQL `NULL`. `valid_count`, `min`, `max`, `sum`, and `avg` ignore decoded
 NULL values. With no valid values, `valid_count` is zero and the numeric
 aggregates are NULL. Values and aggregates are widened to `double precision`.
+
+For `zarr_zonal_stats` and `zarr_zonal_stats_batch`, a physical time
+`index` on the table or the call can narrow a projected time coordinate to
+one stored chunk. The selected chunk still passes decoding and finite-value
+checks. The timestamp is converted when the scan visits a matching cell.
+Unrequested time chunks are not inspected. Time value selectors, sharded time
+coordinates and by-time queries keep their usual vector reads.
 
 ### Calculate statistics for many polygons
 

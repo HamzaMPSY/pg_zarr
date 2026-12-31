@@ -774,8 +774,8 @@ impl ZarrStore {
 
     /// The caller sizes this window using the count and encoded-byte limits.
     /// Poll in the foreground so cancellation drops the whole group and
-    /// successful bodies are returned in coordinate order.
-    pub(super) fn get_coordinate_window(
+    /// successful bodies are returned in key order.
+    pub(super) fn get_object_window(
         &self,
         keys: impl Iterator<Item = String>,
         max_bytes: usize,

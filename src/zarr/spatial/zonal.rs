@@ -226,7 +226,7 @@ fn with_zonal_scan<T>(
         None => DimensionSelectors::default(),
     };
     let mut fdw = ZarrFdw::new(table.server)?;
-    fdw.set_call_dimension_selectors(call_selectors)?;
+    fdw.set_zonal_selectors(call_selectors)?;
     let begin = <ZarrFdw as ForeignDataWrapper<ZarrFdwError>>::begin_scan(
         &mut fdw,
         &[],
