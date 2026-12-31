@@ -6,6 +6,19 @@ object stores, or a secured local filesystem directory. A scan reads one
 rank-1 through rank-64 value array whose named dimensions resolve to sibling
 coordinate arrays.
 
+For a working example, start with the [weather query](first-query.md) or
+[parcel tutorial](parcels.md). Use this page to check a specific option or limit.
+
+| Task | See |
+| --- | --- |
+| Set up storage and credentials | [Server options](#enable-the-wrapper) |
+| Find arrays and match SQL types | [Inspection](#inspect-a-dataset) and [foreign tables](#query-an-array) |
+| Choose a time, level or band | [Dimension selectors](#query-an-array) |
+| Work with shards or microscopy data | [Zarr v3](#zarr-v3-subset) and [OME-Zarr](#ome-zarr-05-multiscales) |
+| Sample a point or area | [Points](#sample-a-spatial-point), [polygons](#select-polygon-cells-and-calculate-zonal-statistics) and [batches](#calculate-statistics-for-many-polygons) |
+| Interpret scientific values | [Time](#decode-time-coordinates-from-attributes) and [packing and missing data](#decode-packed-scientific-values) |
+| Check query behavior | [Aggregates](#aggregate-pushdown) and [limitations](#current-limitations) |
+
 ## Enable the wrapper
 
 ```sql
@@ -737,7 +750,7 @@ region. The batch accepts up to 4,096 polygons, 8 MiB per EWKB, 16 MiB total
 EWKB and 262,144 region/chunk pairs. Both the sum of candidate cells across
 regions and the sum of scanned cells across merged per-chunk windows must fit
 within 10,000,000 cells each. For larger jobs, divide parcels into batches
-of nearby regions. See [the runnable query](../examples/demo.sql).
+of nearby regions. See [the runnable query](https://github.com/HamzaMPSY/pg_zarr/blob/dev/examples/demo.sql).
 
 For a successful batch call, `SET LOCAL client_min_messages = debug1` inside
 a transaction exposes one `pg_zarr batch` JSON message. It includes the

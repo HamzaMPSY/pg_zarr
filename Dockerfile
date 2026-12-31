@@ -19,17 +19,19 @@ RUN cargo fetch --locked \
         --no-default-features --features pg15 --out-dir /package
 
 FROM debian:bookworm-slim
-# The example runner creates its own cluster in /tmp and removes it on exit.
+# Disable the Debian default cluster. Both services initialize their own.
 RUN apt-get update && apt-get install -y --no-install-recommends postgresql-common \
     && echo 'create_main_cluster = false' > /etc/postgresql-common/createcluster.conf \
     && apt-get install -y --no-install-recommends \
-        libpq-dev postgresql-15 postgresql-15-postgis-3 postgresql-15-postgis-3-scripts python3 \
+        ca-certificates libpq-dev postgresql-15 postgresql-15-postgis-3 postgresql-15-postgis-3-scripts python3 \
     && rm -rf /var/lib/apt/lists/* \
+    && install -d -m 0700 -o postgres -g postgres /var/lib/postgresql/pg-zarr \
     && test -x "$(pg_config --bindir)/initdb"
 COPY --from=builder /package/ /
 WORKDIR /demo
 COPY LICENSE NOTICE ./
-COPY examples/run.py examples/demo.sql examples/
+COPY examples/run.py examples/demo.sql examples/start-db.sh examples/
+COPY examples/earth/remote.sql examples/earth/
 COPY tests/fixtures/ tests/fixtures/
 COPY tests/http_server.py tests/
 COPY benchmarks/parcels.py benchmarks/

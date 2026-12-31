@@ -15,7 +15,7 @@
     <div class="wrap bar">
       <span class="brand"><img src="layers.svg" width="35" height="35" alt="">pg_zarr</span>
       <nav aria-label="Project">
-        <a class="docs" href="https://github.com/HamzaMPSY/pg_zarr/blob/main/docs/usage.md">SQL reference</a>
+        <a class="docs" href="https://github.com/HamzaMPSY/pg_zarr/blob/dev/docs/usage.md">SQL reference</a>
         <a href="https://github.com/HamzaMPSY/pg_zarr">GitHub ↗</a>
         <a class="action" href="#start">Run locally</a>
       </nav>
@@ -91,22 +91,22 @@
       <p>Clone the repository and start the self-checking PostGIS example with Docker Compose. The first build compiles pg_zarr.</p>
       <div class="code-block">
         <div class="bar"><h3>Terminal</h3><button type="button" data-copy="shell" hidden>Copy commands</button></div>
-        <pre><code id="shell">git clone https://github.com/HamzaMPSY/pg_zarr.git
+        <pre><code id="shell">git clone --branch dev https://github.com/HamzaMPSY/pg_zarr.git
 cd pg_zarr
-docker compose run --rm --build demo</code></pre>
+docker compose run --rm --build -T demo</code></pre>
       </div>
       <p>Using Podman with a Compose provider? Replace the last command with
         <code>podman compose run --rm --build -T demo</code>.</p>
       <p>To try your selection, paste the query before <code>ROLLBACK;</code> in
-        <a href="https://github.com/HamzaMPSY/pg_zarr/blob/main/examples/demo.sql">examples/demo.sql</a>
+        <a href="https://github.com/HamzaMPSY/pg_zarr/blob/dev/examples/demo.sql">examples/demo.sql</a>
         and run the Compose command again. The temporary database shuts down after the checks.</p>
       <p>For multiple parcels, <code>zarr_zonal_stats_batch</code> shares chunk reads between polygons.
-        <a href="https://github.com/HamzaMPSY/pg_zarr/blob/main/docs/performance.md">Compare batch and individual queries ↗</a></p>
+        <a href="https://github.com/HamzaMPSY/pg_zarr/blob/dev/docs/performance.md">Compare batch and individual queries ↗</a></p>
     </section>
   </main>
   <footer class="wrap bar">
     <span>pg_zarr · Apache 2.0</span>
-    <a href="https://github.com/HamzaMPSY/pg_zarr/blob/main/docs/usage.md">Read the SQL reference ↗</a>
+    <a href="https://github.com/HamzaMPSY/pg_zarr/blob/dev/docs/usage.md">Read the SQL reference ↗</a>
   </footer>
   <span class="sr-only" id="feedback" role="status"></span>
 </body>

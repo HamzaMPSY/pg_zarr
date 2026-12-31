@@ -38,12 +38,36 @@ cargo pgrx install --pg-config "$(command -v pg_config)"
 
 The runner starts a temporary S3 emulator (Moto on 127.0.0.1:8000) and an anonymous HTTP server (127.0.0.1:8787). The tests historically named `minio` run against the S3 API. No Docker, real cloud credentials or external datasets are needed. The fixtures include deliberately absent and malformed chunks.
 
-For a quick local check without either endpoint, run `cargo pgrx test pg16 zarr_local_ zarr_registered_`. To test the installed extension through psql, follow the [demo instructions](../README.md#try-it-locally).
+For a quick local check without either endpoint, run `cargo pgrx test pg16 zarr_local_ zarr_registered_`. To test the installed extension through psql, follow the [demo instructions](install.md).
 
 ## Source map
 
-- [src/lib.rs](../src/lib.rs) registers the foreign data wrapper at installation.
-- [src/zarr/zarr_fdw.rs](../src/zarr/zarr_fdw.rs) turns PostgreSQL scans into chunk selections and rows.
-- [src/zarr/store.rs](../src/zarr/store.rs) handles storage, ownership checks and request bounds.
-- [src/zarr/spatial/](../src/zarr/spatial/) handles CRS discovery, geometry transforms and spatial sampling.
-- [vendor/](../vendor/) holds the FDW framework and procedural macro sources. See [NOTICE](../NOTICE) before refreshing these crates. The planner, executor and aggregate interfaces contain local changes.
+- [src/lib.rs](https://github.com/HamzaMPSY/pg_zarr/blob/dev/src/lib.rs) registers the foreign data wrapper at installation.
+- [src/zarr/zarr_fdw.rs](https://github.com/HamzaMPSY/pg_zarr/blob/dev/src/zarr/zarr_fdw.rs) turns PostgreSQL scans into chunk selections and rows.
+- [src/zarr/store.rs](https://github.com/HamzaMPSY/pg_zarr/blob/dev/src/zarr/store.rs) handles storage, ownership checks and request bounds.
+- [src/zarr/spatial/](https://github.com/HamzaMPSY/pg_zarr/tree/dev/src/zarr/spatial/) handles CRS discovery, geometry transforms and spatial sampling.
+- [vendor/](https://github.com/HamzaMPSY/pg_zarr/tree/dev/vendor/) holds the FDW framework and procedural macro sources. See [NOTICE](https://github.com/HamzaMPSY/pg_zarr/blob/dev/NOTICE) before refreshing these crates. The planner, executor and aggregate interfaces contain local changes.
+
+## Check the container image
+
+The [CI template](https://github.com/HamzaMPSY/pg_zarr/blob/dev/ci/demo.yml) runs the following checks. Use `podman compose` with a running Podman engine if you prefer.
+
+```sh
+docker compose config --quiet
+docker compose run --rm --build -T demo
+docker compose run --rm -T demo python3 -B benchmarks/parcels.py --runs 0
+docker compose run --rm -T demo python3 -B benchmarks/parcels.py --runs 0 --scattered
+```
+
+The last two commands compare results and request counts on generated data over the container's loopback interface. For public data, use the [HTTPS benchmark](earth.md#direct-https-benchmark).
+
+## Build the documentation
+
+From the checkout, use Python 3.12 and [uv](https://docs.astral.sh/uv/) to run the same strict build as Read the Docs.
+
+```sh
+uv run --python 3.12 --with-requirements docs/requirements.txt mkdocs build --strict
+uv run --python 3.12 --with-requirements docs/requirements.txt mkdocs serve
+```
+
+Open the local URL printed by the server. The build writes to `.dev/docs/site/`. The separate interactive grid lives in `site/`. Add new pages to the navigation in `mkdocs.yml` and keep the checkout links on the same branch as the examples.

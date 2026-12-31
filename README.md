@@ -1,133 +1,41 @@
 # pg_zarr
 
-Query Zarr arrays from PostgreSQL and calculate point samples and polygon statistics with PostGIS. Keep the chunks in object storage or a local directory and join the results to tables you already have.
+Read a Zarr array as a PostgreSQL table. Use SQL to select a time and place, or use PostGIS to calculate an average for every field in a parcel table. The data stays in S3, on an HTTPS server or in a local directory.
 
-**Ten neighboring parcels took 27 HTTP requests in one batch, down from 262 separate requests.** A consolidated Zarr v2 snapshot brought that to 8. [Reproduce the measurements](docs/performance.md) on the included fixtures.
+[Start here](docs/index.md) · [Local installation](docs/install.md) · [Docker and Podman](docs/docker.md) · [SQL reference](docs/usage.md)
 
-**A polygon with a hole covered 12.1 million Sentinel-1 pixel centers.** Median local Zarr writing and SQL time fell from 36.77 s to 5.31 s on a development build. [Run the benchmark](docs/earth.md#repeat-a-local-benchmark) and compare the results against Shapely.
+## Try it
 
-**Try the interactive grid** by opening [site/index.html](site/index.html) in a local checkout. Draw a parcel, switch time steps and copy the PostGIS query. The offline example uses the same 60 values as the SQL demo. When served over HTTP or HTTPS, the grid also offers a link to your selection.
-
-![PostGIS selection of nine Zarr cells across two chunks, with a mean of 122 and the matching SQL](site/preview.png)
-
-## Query real Sentinel and weather data
-
-[Run the direct HTTPS benchmark](docs/earth.md#direct-https-benchmark) to measure public Sentinel-1, Sentinel-2 and ERA5 reads **inside PostgreSQL**. It reports the request count, transferred object bytes and elapsed time, then checks every result against independently decoded remote chunks.
+The examples below live on the development branch. Choose one container command after cloning.
 
 ```sh
-uv run --python 3.11 --script examples/earth/https.py --repeat 3 > remote-results.json
+git clone --branch dev https://github.com/HamzaMPSY/pg_zarr.git
+cd pg_zarr
 ```
-
-[Try the Earth observation guide](docs/earth.md) for a country and nine districts, 1,000 farm fields, hourly provincial temperature or your own GeoJSON polygons. With pg_zarr, PostGIS and uv installed, run the following from the checkout.
 
 ```sh
-# Sentinel-1 VV and Sentinel-2 NDVI for San Marino and its districts
-uv run --python 3.11 --script examples/earth/run.py --case san-marino --verify
-
-# NDVI across two overlapping Sentinel-2 tiles near Amsterdam
-uv run --python 3.11 --script examples/earth/run.py --case mosaic --verify
-
-# ERA5 temperature for the Netherlands and all twelve provinces
-uv run --python 3.11 --script examples/earth/run.py --case netherlands --hours 3 --verify
+docker compose run --rm --build -T demo
 ```
-
-The FDW reads [the global ERA5 Zarr store](examples/earth/remote.sql) directly. The example converts bounded Sentinel GeoTIFF windows to local Zarr. Each polygon uses the original grid's cell centers. Run `--self-check` for an offline test after dependency installation.
-
-## One scan for many parcels
-
-For a table of parcels with unique IDs, send their polygons together. Each input gets a separate result, including overlaps. The batch reads each selected data chunk once and skips the chunks between distant parcels.
-
-```sql
-WITH input AS (
-    SELECT array_agg(id ORDER BY id) AS ids,
-           array_agg(ST_AsEWKB(geom) ORDER BY id) AS regions
-    FROM parcels
-)
-SELECT input.ids[s.region_index] AS id, s.valid_count, s.avg
-FROM input CROSS JOIN LATERAL zarr_zonal_stats_batch(
-    'public.temperature', input.regions, '{"time":{"index":1}}'
-) AS s
-ORDER BY id;
-```
-
-This selects the second time step and averages cells whose centers fall inside each parcel or on its boundary. PostGIS transforms each polygon into the array's coordinate reference system. [Compare HTTP requests and execution times](docs/performance.md) for ten neighboring and ten scattered parcels.
-
-**Status** · Early development · Read-only · Apache 2.0
-
-## Try it locally
-
-From a checkout, run the self-checking PostgreSQL 15 and PostGIS example with either command. The first build compiles the extension. The container uses a temporary database and exposes no port. See the [container guide](docs/docker.md).
 
 ```sh
-docker compose run --rm --build demo
-# Or use Podman with a running engine and a Compose provider
 podman compose run --rm --build -T demo
 ```
 
-### Build from source
+The first build compiles the extension. The demo starts PostgreSQL 15 with PostGIS, checks the answers and removes its temporary database. Look for **111** at one point and **122** as the mean of nine cells. To keep a database and run your own SQL, [start the db service](docs/docker.md#keep-a-database).
 
-You need Rust 1.97.1 or newer, PostgreSQL server headers and `pg_config`, Clang with libclang, CMake, and a C/C++ build toolchain. Install PostGIS for the spatial examples. The PostgreSQL server must be able to read the fixture directory.
+![Nine selected cell centers with a mean of 122 in the interactive grid](site/preview.png)
 
-```sh
-git clone https://github.com/HamzaMPSY/pg_zarr.git
-cd pg_zarr
-cargo install cargo-pgrx --version 0.19.2 --locked
-# For PostgreSQL 16. Match the flag to the pg_config you intend to use.
-cargo pgrx init --pg16 "$(command -v pg_config)"
-cargo pgrx install --release --pg-config "$(command -v pg_config)"
-```
+Open [site/index.html](site/index.html) from a checkout to draw a parcel on the same grid, change the time and copy the SQL. It runs in your browser without a database.
 
-These additions target fresh extension installs. Replacing a shared library alone will not register the new SQL function in an existing database. The extension version is unchanged and there is no upgrade script yet.
+## Read real data
 
-After installation, run a self-check against the included fixtures. The Python 3 runner starts a temporary PostgreSQL cluster on a private Unix socket and shuts it down when finished. It uses the same `pg_config` that appears first on your path.
+- [Query an hour of ERA5 weather](docs/first-query.md) from a public store over HTTPS or S3. The example checks a rectangle with 357 grid points.
+- [Calculate parcel averages](docs/parcels.md) and match each result to a field ID. Ten neighboring parcels needed 27 HTTP requests in a batch, down from 262 in separate calls on the [test dataset](docs/performance.md).
+- [Run the Sentinel and ERA5 examples](docs/earth.md) with independent checks for satellite samples, farm fields, countries, administrative regions and custom polygons.
+- [Connect your own array](docs/connect.md) and use `EXPLAIN ANALYZE` to see which chunks PostgreSQL reads.
 
-```sh
-python3 examples/run.py
-# Include point sampling and polygon statistics
-python3 examples/run.py --spatial
-```
+## Scope
 
-The bundled v2 cube has 60 cells, including eight fill values. The spatial example samples **111** at the selected point and averages **122** across nine cells. The batch returns **−7.5**, **122** and **105.5** for three parcels. The filtered query reads one of four chunks. See [the SQL](examples/demo.sql) for the queries and the `EXPLAIN ANALYZE` checks.
+pg_zarr is a read-only PostgreSQL extension in early development. Each foreign table maps one value array. It supports Zarr v2 and [part of v3](docs/usage.md#zarr-v3-subset). Spatial queries use cell centers on rectilinear grids. They give each valid center the same weight. The extension does not interpolate or write data.
 
-## Connect a dataset
-
-```sql
-CREATE EXTENSION pg_zarr;
-
-CREATE SERVER climate FOREIGN DATA WRAPPER zarr_fdw
-  OPTIONS (store_url 'file:///srv/zarr/climate.zarr');
-
-SELECT path, dimensions, shape, chunks, dtype, units
-FROM zarr_inspect('climate');
-
--- Adapt these columns and the array path to the inspection results.
-CREATE FOREIGN TABLE temperature (
-    time timestamptz, y double precision, x double precision, value real
-) SERVER climate OPTIONS (array_group 'nested/raw', time_from_attrs 'true');
-
-EXPLAIN (ANALYZE, COSTS OFF)
-SELECT count(*), avg(value)
-FROM temperature
-WHERE x BETWEEN 110 AND 130 AND y = 20;
-```
-
-Only superusers can configure and own foreign servers. Grant readers access to trusted datasets. The [reference](docs/usage.md) covers S3 credentials, HTTPS restrictions, local directory permissions, SQL types and scientific decoding.
-
-## What works
-
-| Area | Supported |
-| --- | --- |
-| Storage | Local directories, S3-compatible stores, anonymous HTTPS object reads |
-| Arrays | Zarr v2 with optional consolidated metadata and a subset of v3, including indexed shards, named dimensions and numeric coordinates |
-| Codecs | Raw bytes, gzip, zlib, Blosc/LZ4, Zstandard and supported v3 pipelines with CRC32C |
-| Execution | Coordinate filtering, chunk pruning, bounded prefetch, query-local caching and simple scalar aggregates |
-| Scientific data | CF time and packed values, missing chunks, explicit OME-Zarr 0.5 multiscale levels |
-| PostGIS | Point samples, covered cells, individual and batched zonal statistics and time ranges on rectilinear grids |
-
-Each foreign table reads one value array. Polygon coverage uses cell centers without area weighting. Curvilinear grids, interpolation and writes are outside the current scope. See the [function and format reference](docs/usage.md) for exact constraints.
-
-## Development
-
-The extension builds with pgrx. The two [vendored Rust crates](vendor/) contain the adapted FDW framework, including the planner and execution hooks used by Zarr. No separate `wrappers` extension, Supabase account or external checkout is required. See [NOTICE](NOTICE) for provenance.
-
-[Build and test instructions](docs/development.md) · [Runnable SQL](examples/demo.sql) · [Report a problem](https://github.com/HamzaMPSY/pg_zarr/issues)
+[Build and test](docs/development.md) · [Report a problem](https://github.com/HamzaMPSY/pg_zarr/issues) · [Apache 2.0](LICENSE) · [Vendored code](NOTICE)

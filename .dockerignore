@@ -9,6 +9,8 @@
 !vendor/
 !examples/run.py
 !examples/demo.sql
+!examples/start-db.sh
+!examples/earth/remote.sql
 !tests/fixtures/
 !tests/http_server.py
 !benchmarks/parcels.py

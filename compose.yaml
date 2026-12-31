@@ -8,3 +8,29 @@ services:
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
+  db:
+    profiles: [persistent]
+    build: .
+    command: ["sh", "examples/start-db.sh"]
+    environment:
+      PGDATA: /var/lib/postgresql/pg-zarr/data
+      PGHOST: /tmp
+      PSQL_HISTORY: /dev/null
+    volumes:
+      - pgdata:/var/lib/postgresql/pg-zarr
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    stop_signal: SIGINT
+    stop_grace_period: 60s
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres", "-d", "postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+volumes:
+  pgdata:

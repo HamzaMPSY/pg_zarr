@@ -4,11 +4,11 @@ Use the [direct HTTPS benchmark](#direct-https-benchmark) to measure PostgreSQL 
 
 ## Prerequisites
 
-Use a non-root account with [pg_zarr and PostGIS installed](development.md) for the PostgreSQL selected by `pg_config`. Install [uv](https://docs.astral.sh/uv/) for the pinned Python dependencies. Start from the repository root. Each run starts a disposable database on a private Unix socket and removes it on exit. The script writes JSON to stdout and progress to stderr. Choose new output filenames to avoid overwriting results with shell redirection.
+Use a non-root account with [pg_zarr and PostGIS installed](install.md) for the PostgreSQL selected by `pg_config`. Install [uv](https://docs.astral.sh/uv/) for the pinned Python dependencies. Start from the repository root. Each run starts a disposable database on a private Unix socket and removes it on exit. The script writes JSON to stdout and progress to stderr. Choose new output filenames to avoid overwriting results with shell redirection.
 
 ## Direct HTTPS benchmark
 
-Rebuild and install the extension from this revision before running the [benchmark](../examples/earth/https.py). The Zarr servers point directly to public HTTPS roots. PostgreSQL fetches the metadata, coordinates and selected chunks. Each repetition issues fresh queries. There is no local Zarr copy, loopback proxy or fallback. The temporary PostgreSQL instance holds catalog entries and query results.
+Rebuild and install the extension from this revision before running the [benchmark](https://github.com/HamzaMPSY/pg_zarr/blob/dev/examples/earth/https.py). The Zarr servers point directly to public HTTPS roots. PostgreSQL fetches the metadata, coordinates and selected chunks. Each repetition issues fresh queries. There is no local Zarr copy, loopback proxy or fallback. The temporary PostgreSQL instance holds catalog entries and query results.
 
 ```sh
 uv run --python 3.11 --script examples/earth/https.py --repeat 3 > remote-results.json
@@ -17,14 +17,14 @@ uv run --python 3.11 --script examples/earth/https.py --repeat 3 > remote-result
 uv run --python 3.11 --script examples/earth/https.py --cases fields weather --fields 100 --hours 1
 ```
 
-The defaults cover all four cases, 1,000 fields, three hours and one pass. Choose 1–5 repetitions. The timer includes SQL execution, network reads and fetching and merging results. It excludes starting PostgreSQL, obtaining boundaries, preparing EWKB and independent verification. Provider or operating-system caches can affect repeated timings. The report shows each SQL scan, including the total number of FDW object GETs, the subset for data chunks and the encoded object bytes. These exclude transport overhead. The [reference checks](../examples/earth/https_reference.py) fetch additional objects outside the timer.
+The defaults cover all four cases, 1,000 fields, three hours and one pass. Choose 1–5 repetitions. The timer includes SQL execution, network reads and fetching and merging results. It excludes starting PostgreSQL, obtaining boundaries, preparing EWKB and independent verification. Provider or operating-system caches can affect repeated timings. The report shows each SQL scan, including the total number of FDW object GETs, the subset for data chunks and the encoded object bytes. These exclude transport overhead. The [reference checks](https://github.com/HamzaMPSY/pg_zarr/blob/dev/examples/earth/https_reference.py) fetch additional objects outside the timer.
 
 - **radar** reads [Sentinel-1 VV GRD](https://stac.browser.user.eopf.eodc.eu/collections/sentinel-1-l1-grd/items/S1C_IW_GRDH_1SDV_20260831T054908_20260831T054933_009235_012594_EF8F) in sensor coordinates. The 2,048 × 2,048 window uses half-open index ranges [8192, 10240) on azimuth time and [12288, 14336) on ground range. The query captures the aggregate and `EXPLAIN ANALYZE` counters in one scan. Geographic polygon statistics require a geocoded radar product.
 - **fields** and **areas** query the [Sentinel-2 L2A red band](https://stac.browser.user.eopf.eodc.eu/collections/sentinel-2-l2a/items/S2C_MSIL2A_20260625T103621_N0512_R008_T31UFU_20260625T140409) at 10 m. The STAC item declares EPSG:32631. The verifier checks both coordinate vectors against that grid. The large polygon and multipart fixture are split at easting 681,920 m, a chunk edge between centers, to respect the ten-million-candidate limit per batch. The output merges counts and sums across the split.
 - Both satellite tests measure raw unsigned digital numbers (DN), including zeros. They do not apply cloud masks or radiometric calibration. These values cannot be interpreted as NDVI or terrain-corrected VV. The [EOPF sample service](https://zarr.eopf.copernicus.eu/services.html) hosts the native Zarr products. The pinned objects may change or expire.
 - **weather** queries [ERA5](https://github.com/google-research/arco-era5) hourly 2 m air temperature in kelvin directly on the geographic grid for the Netherlands and twelve provinces. The start is August 12, 2024 at noon UTC. Select 1–24 hours. These outlines lie east of Greenwich within the source's 0–360° longitude domain.
 
-For a separate rectangular check in a development database, use the [SQL script](../examples/earth/remote.sql). Both commands access the same public Google Cloud Storage objects. The second uses the S3 client with anonymous path-style requests over HTTPS.
+For a separate rectangular check in a development database, use the [SQL script](https://github.com/HamzaMPSY/pg_zarr/blob/dev/examples/earth/remote.sql). Both commands access the same public Google Cloud Storage objects. The second uses the S3 client with anonymous path-style requests over HTTPS.
 
 ```sh
 psql -X -f examples/earth/remote.sql
@@ -33,7 +33,7 @@ psql -X -v use_s3=true -f examples/earth/remote.sql
 
 ### Measured HTTPS queries
 
-PostgreSQL 14.13 and PostGIS 3.5.3 on ARM64 macOS, development build. The values below are medians of three passes per input. GETs and encoded bytes are per pass. All 1,042 region or window results matched independent source decodes.
+These measurements are a baseline from an earlier development build. They used PostgreSQL 14.13 and PostGIS 3.5.3 on ARM64 macOS, development build. The values below are medians of three passes per input. GETs and encoded bytes are per pass. All 1,042 region or window results matched independent source decodes.
 
 | Remote workload | Median | All GETs | Data GETs | Encoded bytes |
 | --- | ---: | ---: | ---: | ---: |
@@ -86,13 +86,13 @@ uv run --python 3.11 --script examples/earth/run.py \
   --start 2024-08-12T12:00:00Z --hours 2 --verify > regions.json
 ```
 
-For optical data use `--products s2 --s2-item ITEM_ID`. To request all sources, use `--products s1 s2 weather` with both item IDs. Choose items covering your area from the [Planetary Computer catalog](https://planetarycomputer.microsoft.com/explore). The [presets](../examples/earth/run.py) include working IDs. With `--case custom` the combined feature envelope determines the satellite window. Adding `--geojson` to a built-in satellite preset appends regions but keeps the preset window. Split distant groups into separate runs. Use one radar scene per run. For optical mosaics, supply multiple item IDs as shown below.
+For optical data use `--products s2 --s2-item ITEM_ID`. To request all sources, use `--products s1 s2 weather` with both item IDs. Choose items covering your area from the [Planetary Computer catalog](https://planetarycomputer.microsoft.com/explore). The [presets](https://github.com/HamzaMPSY/pg_zarr/blob/dev/examples/earth/run.py) include working IDs. With `--case custom` the combined feature envelope determines the satellite window. Adding `--geojson` to a built-in satellite preset appends regions but keeps the preset window. Split distant groups into separate runs. Use one radar scene per run. For optical mosaics, supply multiple item IDs as shown below.
 
-The geometries stay on the machine. Which remote objects and byte ranges are fetched may reveal the area of interest. Use `--keep-zarr NEW_DIRECTORY` to retain the temporary v2 grids. Each report layer then supplies its store directory. Inside a store, e.g. `r0_c0/value` is the first tile's value array with sibling `x` and `y` coordinates. Use [the table definition](../examples/earth/zonal.py) to read a retained tile. An interrupted run may leave an incomplete retained directory. Use a fresh directory on retry.
+The geometries stay on the machine. Which remote objects and byte ranges are fetched may reveal the area of interest. Use `--keep-zarr NEW_DIRECTORY` to retain the temporary v2 grids. Each report layer then supplies its store directory. Inside a store, e.g. `r0_c0/value` is the first tile's value array with sibling `x` and `y` coordinates. Use [the table definition](https://github.com/HamzaMPSY/pg_zarr/blob/dev/examples/earth/zonal.py) to read a retained tile. An interrupted run may leave an incomplete retained directory. Use a fresh directory on retry.
 
 ### Calculate NDVI across a tile boundary
 
-The [seam example](../examples/earth/seam.geojson) has four polygons near Amsterdam. One crosses both tiles, one lies inside their overlap and the others lie on opposite sides. The first command uses the pinned pair. The second runs the same case with explicit item IDs, so you can substitute your own areas and tiles.
+The [seam example](https://github.com/HamzaMPSY/pg_zarr/blob/dev/examples/earth/seam.geojson) has four polygons near Amsterdam. One crosses both tiles, one lies inside their overlap and the others lie on opposite sides. The first command uses the pinned pair. The second runs the same case with explicit item IDs, so you can substitute your own areas and tiles.
 
 ```sh
 uv run --python 3.11 --script examples/earth/run.py \
@@ -165,4 +165,4 @@ Local PostgreSQL 14.13, PostGIS 3.5.3, ARM64 macOS, development build. `--verify
 | Custom polygon with a hole and a MultiPolygon | Sentinel-1, Aug 31 2024 | 12,106,038 and 379 covered centers respectively | 77.24 s |
 | Netherlands and 12 provinces | ERA5, Aug 12 2024 at 12, 13 and 14 UTC | Country means 300.3945, 301.3860 and 302.1195 K across 86 centers each | 0.46–0.80 s per hour |
 
-For a standalone FDW check run [remote.sql](../examples/earth/remote.sql) with psql in a development database as a role allowed to define HTTPS servers. It rolls back its catalog changes. The rectangular filter is wider than the Netherlands. It selected one data chunk out of 1,323,648 and returned 357 centers, with 15 metadata reads, two coordinate reads and one 2,329,659-byte temperature read per scan. The plan and result query each perform a scan. Projecting timestamps in the Python workflow also reads time coordinates.
+For a standalone FDW check run [remote.sql](https://github.com/HamzaMPSY/pg_zarr/blob/dev/examples/earth/remote.sql) with psql in a development database as a role allowed to define HTTPS servers. It rolls back its catalog changes. The rectangular filter is wider than the Netherlands. It selected one data chunk out of 1,323,648 and returned 357 centers, with 15 metadata reads, two coordinate reads and one 2,329,659-byte temperature read per scan. The plan and result query each perform a scan. Projecting timestamps in the Python workflow also reads time coordinates.
