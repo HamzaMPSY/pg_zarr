@@ -41,6 +41,7 @@ use super::cache::{CachedObject, CompressedChunkCache};
 use super::chunk::{ChunkIndexCursor, IndexBounds, chunk_key};
 use super::codec::{CodecDecode, CodecPipeline};
 use super::consolidated::ConsolidatedV2;
+use super::dataset::model::CoordinateRef;
 use super::dataset::{
     CoordinateSource, Dataset, DimensionRole, named_array_dataset, named_dimensions,
     ome_rank2_dataset,
@@ -3371,16 +3372,35 @@ fn projected_time_slice<'a>(
     Ok(&logical[from..to])
 }
 
-/// Read a validated 1D numeric coordinate array and return its values as `f64`.
-fn read_coordinate_values(
-    fdw: &mut ZarrFdw,
-    prefix: &str,
-    name: &str,
-    coordinate: &ArrayNode,
+/// One required stored axis, including the physical window after projection.
+struct CoordinateRead<'a> {
+    name: &'a str,
+    dir: String,
+    meta: &'a ArrayMeta,
     fill_value: Option<f64>,
     projection: Option<IndexBounds>,
-) -> ZarrFdwResult<Vec<f64>> {
-    let dir = join_key(prefix, name);
+    coordinate_len: usize,
+    itemsize: usize,
+    storage_shape: Vec<usize>,
+    expected_bytes: usize,
+    codec: CodecPipeline,
+    first: usize,
+    stop: usize,
+    encoded_limit: usize,
+    direct_limit: usize,
+    values: Vec<f64>,
+}
+
+fn plan_coordinate_read<'a>(
+    coordinate_ref: &CoordinateRef,
+    name: &'a str,
+    coordinate: &'a ArrayNode,
+    fill_value: Option<f64>,
+    projection: Option<IndexBounds>,
+    max_inflight_bytes: usize,
+) -> ZarrFdwResult<CoordinateRead<'a>> {
+    validate_coordinate_decoding_attributes(name, &coordinate.attributes)?;
+    let dir = join_key(coordinate_ref.parent(), coordinate_ref.name());
     let meta = &coordinate.meta;
 
     let coordinate_len = meta
@@ -3436,7 +3456,195 @@ fn read_coordinate_values(
             error: format!("could not allocate {capacity} coordinate values"),
         })?;
     let encoded_limit = codec.encoded_read_limit(expected_bytes)?;
-    let direct_limit = encoded_limit.min(fdw.max_inflight_bytes);
+    let direct_limit = encoded_limit.min(max_inflight_bytes);
+    Ok(CoordinateRead {
+        name,
+        dir,
+        meta,
+        fill_value,
+        projection,
+        coordinate_len,
+        itemsize,
+        storage_shape,
+        expected_bytes,
+        codec,
+        first,
+        stop,
+        encoded_limit,
+        direct_limit,
+        values,
+    })
+}
+
+impl CoordinateRead<'_> {
+    fn key(&self, index: usize) -> String {
+        let chunk = chunk_key(&self.meta.chunk_key_encoding, &[index as u64]);
+        join_key(&self.dir, &chunk)
+    }
+
+    /// Wait for only one decode at a time. The caller raises PostgreSQL
+    /// cancellation after the runtime and all outstanding reads unwind.
+    async fn append(
+        &mut self,
+        metrics: &mut ZarrScanMetrics,
+        chunk_index: usize,
+        object_key: &str,
+        encoded: Option<Vec<u8>>,
+    ) -> ZarrFdwResult<()> {
+        let name = self.name;
+        let chunk_len = self.storage_shape[0];
+        let decoded_values = match encoded {
+            Some(raw) => {
+                let started = Instant::now();
+                let decoded = self
+                    .codec
+                    .decode_interruptible(
+                        raw,
+                        &self.storage_shape,
+                        self.itemsize,
+                        postgres_interrupt_pending,
+                    )
+                    .await
+                    .map_err(|e| ZarrFdwError::CoordinateReadError {
+                        axis: name.to_string(),
+                        error: format!("chunk '{object_key}': {e}"),
+                    })?;
+                let decoded = match decoded {
+                    CodecDecode::Decoded(decoded) => decoded,
+                    CodecDecode::Interrupted => {
+                        return Err(ZarrFdwError::CoordinateReadError {
+                            axis: name.to_string(),
+                            error: "query interruption was requested".to_string(),
+                        });
+                    }
+                };
+                metrics.record_decompression_time(started.elapsed());
+                metrics.record_decoded_bytes(ReadKind::Coordinate, decoded.len(), false);
+                coord_bytes_to_f64(&self.meta.dtype, &decoded[..self.expected_bytes])?
+            }
+            None => {
+                metrics.record_decoded_bytes(ReadKind::Coordinate, self.expected_bytes, true);
+                filled_coordinate_values(self.fill_value, chunk_len, object_key, name)?
+            }
+        };
+        let start = chunk_index.checked_mul(chunk_len).ok_or_else(|| {
+            ZarrFdwError::CoordinateReadError {
+                axis: name.to_string(),
+                error: "coordinate chunk start offset overflow".to_string(),
+            }
+        })?;
+        let remaining = self.coordinate_len.checked_sub(start).ok_or_else(|| {
+            ZarrFdwError::CoordinateReadError {
+                axis: name.to_string(),
+                error: format!(
+                    "coordinate chunk '{object_key}' starts beyond the declared array length"
+                ),
+            }
+        })?;
+        let logical = &decoded_values[..remaining.min(chunk_len)];
+        let selected = match self.projection {
+            Some(bounds) => projected_time_slice(name, logical, start, bounds)?,
+            None => logical,
+        };
+        self.values.extend_from_slice(selected);
+        Ok(())
+    }
+
+    fn finish(self) -> ZarrFdwResult<Vec<f64>> {
+        // A projection already checked all logical cells of each touched chunk.
+        if self.projection.is_none() {
+            validate_coordinate_values(self.name, &self.values)?;
+        }
+        Ok(self.values)
+    }
+}
+
+/// Admit the entire group before any GET. A later setup error falls back
+/// to ordinary axis order so it cannot hide an earlier payload error.
+fn coordinate_group<'a>(
+    fdw: &ZarrFdw,
+    dataset: &Dataset,
+    required: &[bool],
+    plan: impl Fn(usize, &CoordinateRef) -> ZarrFdwResult<CoordinateRead<'a>>,
+) -> Option<Vec<(usize, CoordinateRead<'a>)>> {
+    // Local stores have an effective read count of one.
+    if fdw.consolidated.is_none()
+        || fdw.max_concurrent_reads <= 1
+        || required.iter().filter(|&&needed| needed).count() < 2
+    {
+        return None;
+    }
+    let mut group = Vec::new();
+    let mut reserved = 0usize;
+    for (axis, dimension) in dataset.dimensions().iter().enumerate() {
+        if !required[axis] {
+            continue;
+        }
+        let CoordinateSource::Stored(coordinate) = dimension.coordinate_source() else {
+            return None;
+        };
+        let read = plan(axis, coordinate).ok()?;
+        if !matches!(read.meta.storage_layout, StorageLayout::Direct) || read.stop - read.first != 1
+        {
+            return None;
+        }
+        reserved = reserved.checked_add(read.direct_limit)?;
+        if reserved > fdw.max_inflight_bytes {
+            return None;
+        }
+        group.push((axis, read));
+    }
+    Some(group)
+}
+
+/// Only the GETs overlap. Consume and validate each axis in native order
+/// before observing a later error or waiting on a stalled sibling.
+fn read_coordinate_group(
+    fdw: &mut ZarrFdw,
+    group: Vec<(usize, CoordinateRead<'_>)>,
+    coords: &mut [Option<Vec<f64>>],
+) -> ZarrFdwResult<()> {
+    let store = &fdw.store;
+    let metrics = &mut fdw.metrics;
+    let depth = fdw.max_concurrent_reads.min(group.len());
+    let result = store.block_on_interruptibly(async {
+        let mut reads = stream::iter(group)
+            .map(|(axis, read)| async move {
+                let key = read.key(read.first);
+                let encoded = store.get_object_optional(&key, read.direct_limit).await;
+                (axis, read, key, encoded)
+            })
+            .buffered(depth);
+        while let Some((axis, mut read, key, encoded)) = reads.next().await {
+            if postgres_interrupt_pending() {
+                return Err(ZarrFdwError::InvalidMetadata(
+                    "query interruption was requested".to_string(),
+                ));
+            }
+            let encoded = encoded?;
+            metrics.record_remote_get(ReadKind::Coordinate, encoded.as_ref().map(Vec::len));
+            read.append(metrics, read.first, &key, encoded).await?;
+            coords[axis] = Some(read.finish()?);
+        }
+        Ok(())
+    });
+    fdw.process_pending_interrupt()?;
+    result
+}
+
+fn read_coordinate_values(
+    fdw: &mut ZarrFdw,
+    mut read: CoordinateRead<'_>,
+) -> ZarrFdwResult<Vec<f64>> {
+    let CoordinateRead {
+        meta,
+        name,
+        first,
+        stop,
+        direct_limit,
+        encoded_limit,
+        ..
+    } = read;
     let window = fdw
         .max_concurrent_reads
         .min(fdw.max_inflight_bytes / direct_limit);
@@ -3448,10 +3656,7 @@ fn read_coordinate_values(
                 if ready.len() == 0 {
                     // Never prefetch past the requested coordinate window.
                     let end = stop.min(chunk_index + window);
-                    let keys = (chunk_index..end).map(|index| {
-                        let chunk = chunk_key(&meta.chunk_key_encoding, &[index as u64]);
-                        join_key(&dir, &chunk)
-                    });
+                    let keys = (chunk_index..end).map(|index| read.key(index));
                     ready = fdw.store.get_object_window(keys, direct_limit)?.into_iter();
                 }
                 let (object_key, encoded) = ready.next().expect("nonempty coordinate window");
@@ -3462,7 +3667,7 @@ fn read_coordinate_values(
             StorageLayout::Sharded(config) => {
                 let address = config.chunk_address(&[chunk_index as u64])?;
                 let shard_key = join_key(
-                    &dir,
+                    &read.dir,
                     &chunk_key(&meta.chunk_key_encoding, &address.shard_indices),
                 );
                 let index = match fdw.resolve_shard_index(
@@ -3545,66 +3750,14 @@ fn read_coordinate_values(
                 }
             }
         };
-        let decoded_values = match encoded {
-            Some(raw) => {
-                let started = Instant::now();
-                let decoded = fdw
-                    .store
-                    .rt
-                    .block_on(codec.decode_interruptible(
-                        raw,
-                        &storage_shape,
-                        itemsize,
-                        postgres_interrupt_pending,
-                    ))
-                    .map_err(|e| ZarrFdwError::CoordinateReadError {
-                        axis: name.to_string(),
-                        error: format!("chunk '{object_key}': {e}"),
-                    })?;
-                let decoded = match decoded {
-                    CodecDecode::Decoded(decoded) => decoded,
-                    CodecDecode::Interrupted => {
-                        process_postgres_interrupts();
-                        return Err(ZarrFdwError::CoordinateReadError {
-                            axis: name.to_string(),
-                            error: "query interruption was requested".to_string(),
-                        });
-                    }
-                };
-                fdw.metrics.record_decompression_time(started.elapsed());
-                fdw.metrics
-                    .record_decoded_bytes(ReadKind::Coordinate, decoded.len(), false);
-                coord_bytes_to_f64(&meta.dtype, &decoded[..expected_bytes])?
-            }
-            None => {
-                fdw.metrics
-                    .record_decoded_bytes(ReadKind::Coordinate, expected_bytes, true);
-                filled_coordinate_values(fill_value, chunk_len, &object_key, name)?
-            }
-        };
-        let start = chunk_index.checked_mul(chunk_len).ok_or_else(|| {
-            ZarrFdwError::CoordinateReadError {
-                axis: name.to_string(),
-                error: "coordinate chunk start offset overflow".to_string(),
-            }
-        })?;
-        let remaining =
-            coordinate_len
-                .checked_sub(start)
-                .ok_or_else(|| ZarrFdwError::CoordinateReadError {
-                    axis: name.to_string(),
-                    error: format!(
-                        "coordinate chunk '{object_key}' starts beyond the declared array length"
-                    ),
-                })?;
-        let logical = &decoded_values[..remaining.min(chunk_len)];
-        let selected = match projection {
-            Some(bounds) => projected_time_slice(name, logical, start, bounds)?,
-            None => logical,
-        };
-        values.extend_from_slice(selected);
+        let result =
+            fdw.store
+                .rt
+                .block_on(read.append(&mut fdw.metrics, chunk_index, &object_key, encoded));
+        fdw.process_pending_interrupt()?;
+        result?;
     }
-    Ok(values)
+    read.finish()
 }
 
 fn read_array_attributes_optional(
@@ -4028,7 +4181,9 @@ impl ForeignDataWrapper<ZarrFdwError> for ZarrFdw {
         let decode_cf = boolean_table_option(options, OPT_DECODE_CF)?;
 
         let multiscale_selection = multiscale_selection_options(options)?;
-        self.consolidated = if consolidated_option(options, multiscale_selection.is_some())? {
+        let consolidated = consolidated_option(options, multiscale_selection.is_some())?;
+        self.store.set_http2_negotiation(consolidated)?;
+        self.consolidated = if consolidated {
             let bytes = read_optional_metadata_object(
                 MetadataSource::Direct {
                     store: &self.store,
@@ -4224,76 +4379,82 @@ impl ForeignDataWrapper<ZarrFdwError> for ZarrFdw {
                 .map(|(dimension, &required)| (dimension.name(), dimension.length(), required)),
             MAX_TOTAL_COORDINATE_VALUES,
         )?;
-        let mut coords = Vec::with_capacity(rank);
-        for (axis, dimension) in dataset.dimensions().iter().enumerate() {
-            if !required_coordinates[axis] {
-                coords.push(None);
-                continue;
+        // Never expose a partial vector to quals or numeric selectors.
+        // Leave conflicts on the ordinary path for the ownership check.
+        let projection = time_axis.and_then(|axis| {
+            let node = coordinate_nodes[axis].as_ref()?;
+            if !required_coordinates[axis]
+                || !quals.is_empty()
+                || !matches!(node.meta.storage_layout, StorageLayout::Direct)
+                || bound_dimension_selectors.requires_coordinate(axis)
+                || bound_call_dimension_selectors.requires_coordinate(axis)
+            {
+                return None;
             }
-            let values = match dimension.coordinate_source() {
-                CoordinateSource::Stored(coordinate) => {
-                    let node = coordinate_nodes[axis].as_ref().ok_or_else(|| {
-                        ZarrFdwError::InvalidMetadata(format!(
-                            "stored coordinate '{}' has no loaded metadata",
-                            dimension.name()
-                        ))
-                    })?;
-                    validate_coordinate_decoding_attributes(dimension.name(), &node.attributes)?;
-                    // Never expose a partial vector to quals or numeric selectors.
-                    // Leave conflicts on the ordinary path for the ownership check.
-                    let projection = if time_axis == Some(axis)
-                        && quals.is_empty()
-                        && matches!(node.meta.storage_layout, StorageLayout::Direct)
-                        && !bound_dimension_selectors.requires_coordinate(axis)
-                        && !bound_call_dimension_selectors.requires_coordinate(axis)
-                    {
-                        match self.zonal_scan {
-                            Some(ZonalScan::Slice) => bound_call_dimension_selectors
-                                .exact_index(axis)
-                                .or_else(|| bound_dimension_selectors.exact_index(axis))
-                                .map(|index| IndexBounds {
-                                    start: index,
-                                    end: index,
-                                }),
-                            Some(ZonalScan::TimeRange(bounds))
-                                if !bound_dimension_selectors.selects_axis(axis)
-                                    && !bound_call_dimension_selectors.selects_axis(axis) =>
-                            {
-                                Some(bounds)
-                            }
-                            _ => None,
-                        }
-                    } else {
-                        None
-                    };
-                    let values = read_coordinate_values(
-                        self,
-                        coordinate.parent(),
-                        coordinate.name(),
-                        node,
-                        coordinate_fill_values[axis],
-                        projection,
-                    )?;
-                    if let Some(bounds) = projection {
-                        self.projected_time = Some(ProjectedTime {
-                            axis,
-                            start: bounds.start,
-                            values,
-                        });
-                        coords.push(None);
-                        continue;
-                    }
-                    values
+            let bounds = match self.zonal_scan {
+                Some(ZonalScan::Slice) => bound_call_dimension_selectors
+                    .exact_index(axis)
+                    .or_else(|| bound_dimension_selectors.exact_index(axis))
+                    .map(|index| IndexBounds {
+                        start: index,
+                        end: index,
+                    }),
+                Some(ZonalScan::TimeRange(bounds))
+                    if !bound_dimension_selectors.selects_axis(axis)
+                        && !bound_call_dimension_selectors.selects_axis(axis) =>
+                {
+                    Some(bounds)
                 }
-                CoordinateSource::Affine { scale, translation } => affine_coordinate_values(
-                    dimension.name(),
-                    dimension.length(),
-                    *scale,
-                    *translation,
-                )?,
-            };
-            validate_coordinate_values(dimension.name(), &values)?;
-            coords.push(Some(values));
+                _ => None,
+            }?;
+            Some((axis, bounds))
+        });
+        let budget = self.max_inflight_bytes;
+        let plan = |axis: usize, coordinate: &CoordinateRef| {
+            let name = dataset.dimensions()[axis].name();
+            let node = coordinate_nodes[axis].as_ref().ok_or_else(|| {
+                ZarrFdwError::InvalidMetadata(format!(
+                    "stored coordinate '{name}' has no loaded metadata"
+                ))
+            })?;
+            plan_coordinate_read(
+                coordinate,
+                name,
+                node,
+                coordinate_fill_values[axis],
+                projection
+                    .filter(|(time, _)| *time == axis)
+                    .map(|(_, bounds)| bounds),
+                budget,
+            )
+        };
+        let mut coords = vec![None; rank];
+        if let Some(group) = coordinate_group(self, &dataset, &required_coordinates, plan) {
+            read_coordinate_group(self, group, &mut coords)?;
+        } else {
+            for (axis, dimension) in dataset.dimensions().iter().enumerate() {
+                if !required_coordinates[axis] {
+                    continue;
+                }
+                coords[axis] = Some(match dimension.coordinate_source() {
+                    CoordinateSource::Stored(coordinate) => {
+                        read_coordinate_values(self, plan(axis, coordinate)?)?
+                    }
+                    CoordinateSource::Affine { scale, translation } => affine_coordinate_values(
+                        dimension.name(),
+                        dimension.length(),
+                        *scale,
+                        *translation,
+                    )?,
+                });
+            }
+        }
+        if let Some((axis, bounds)) = projection {
+            self.projected_time = Some(ProjectedTime {
+                axis,
+                start: bounds.start,
+                values: coords[axis].take().expect("required projected time axis"),
+            });
         }
         self.coords = coords;
 

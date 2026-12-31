@@ -1474,6 +1474,127 @@ mod tests {
         }
     }
 
+    fn coordinate_slice_query(case: &str) -> String {
+        format!(
+            "SELECT (extract(epoch FROM s.time) * 1000)::bigint
+             FROM zarr_zonal_stats_batch_by_time('{case}',
+                 ARRAY[zarr_gis.ST_AsEWKB(zarr_gis.ST_MakeEnvelope(110,20,130,40,3857))], 1, 2) s
+             WHERE s.time_index = 1 AND s.count = 9 AND s.valid_count = 9 AND s.avg = 122"
+        )
+    }
+
+    fn assert_coordinate_gets(case: &str, expected: [u64; 3]) {
+        let stats = http_case_stats(case);
+        let mut actual = [0; 3];
+        for (key, count) in stats["paths"].as_object().unwrap() {
+            let Some((axis, part)) = key.rsplit_once('/') else {
+                continue;
+            };
+            if !matches!(axis, "nested/time" | "nested/y" | "nested/x")
+                || part.parse::<usize>().is_err()
+            {
+                continue;
+            }
+            let slot = match key.as_str() {
+                "nested/time/1" => 0,
+                "nested/y/0" => 1,
+                "nested/x/0" => 2,
+                _ => panic!("unexpected coordinate object {key}: {stats}"),
+            };
+            actual[slot] = count.as_u64().unwrap();
+        }
+        assert_eq!(actual, expected, "{case}: {stats}");
+    }
+
+    fn use_coordinate_manifest(case: &str) {
+        Spi::run(&format!(
+            "ALTER FOREIGN TABLE {case} OPTIONS (ADD consolidated_v2 'true')"
+        ))
+        .unwrap();
+    }
+
+    fn assert_manifest_gets(case: &str, scans: usize) {
+        let stats = http_case_stats(case);
+        let paths = stats["paths"].as_object().unwrap();
+        assert_eq!(paths[".zmetadata"], scans, "{stats}");
+        assert!(
+            paths.keys().all(|key| !matches!(
+                key.rsplit('/').next().unwrap(),
+                ".zarray" | ".zattrs" | ".zgroup" | "zarr.json"
+            )),
+            "{stats}"
+        );
+    }
+
+    #[pg_test]
+    fn zarr_http_coordinate_values_overlap_after_projection() {
+        install_postgis_in_test_schema();
+        create_http_e2e_wrapper();
+        for (case, mode, reads, millis) in [
+            ("values_serial", "split_time_values", 1, 3600),
+            ("values_pair", "split_time_values_pair", 2, 3600),
+            ("values_fill", "split_time_values_fill", 4, 7200),
+        ] {
+            prefetch_table(case, mode, reads, 4 << 20);
+            use_coordinate_manifest(case);
+            let query = coordinate_slice_query(case);
+            assert_eq!(Spi::get_one::<i64>(&query).unwrap(), Some(millis), "{case}");
+            assert_manifest_gets(case, 1);
+            assert_coordinate_gets(case, [1, 1, 1]);
+            assert_raw_gets(case, &["0.0.0", "0.1.0"]);
+        }
+    }
+
+    #[pg_test]
+    fn zarr_http_coordinate_values_bound_cancel_and_retry() {
+        install_postgis_in_test_schema();
+        create_http_e2e_wrapper();
+        // Gzip reserves 1 MiB plus the decoded size (8, 40 and 48 bytes).
+        for (case, reads, bytes, manifest, stalled) in [
+            ("values_slots", 2, 4 << 20, true, [1, 1, 0]),
+            ("values_bytes", 4, (1 << 20) + 48, true, [1, 0, 0]),
+            // Loose metadata leaves axis reads serial even with ample capacity.
+            ("values_loose", 4, 4 << 20, false, [1, 0, 0]),
+        ] {
+            prefetch_table(case, "split_time_values_stall", reads, bytes);
+            if manifest {
+                use_coordinate_manifest(case);
+            }
+            let query = coordinate_slice_query(case);
+            assert_stalled_query_times_out(&query);
+            assert_coordinate_gets(case, stalled);
+            assert_raw_gets(case, &[]);
+            assert_eq!(Spi::get_one::<i64>(&query).unwrap(), Some(3600), "{case}");
+            if manifest {
+                assert_manifest_gets(case, 2);
+            } else {
+                let stats = http_case_stats(case);
+                assert!(stats["paths"].get(".zmetadata").is_none(), "{stats}");
+                assert_eq!(stats["paths"]["nested/time/.zarray"], 2, "{stats}");
+            }
+            assert_coordinate_gets(case, stalled.map(|n| n + 1));
+            assert_raw_gets(case, &["0.0.0", "0.1.0"]);
+        }
+    }
+
+    #[pg_test]
+    fn zarr_http_coordinate_values_preserve_order_and_limits() {
+        install_postgis_in_test_schema();
+        create_http_e2e_wrapper();
+        for (mode, expected) in [
+            ("split_time_values_bad", "expected exactly 8"),
+            ("split_time_values_big", "exceeds the read limit of 8 bytes"),
+        ] {
+            prefetch_table(mode, mode, 4, 4 << 20);
+            use_coordinate_manifest(mode);
+            let error = capture_query_error(&coordinate_slice_query(mode));
+            assert!(error.contains(expected), "{mode}: {error}");
+            assert_manifest_gets(mode, 1);
+            assert_time_chunk_gets(mode, &[1]);
+            assert_raw_gets(mode, &[]);
+        }
+    }
+
     #[pg_test]
     fn zarr_http_coordinate_metadata_overlaps_and_refreshes() {
         install_postgis_in_test_schema();
@@ -1492,12 +1613,7 @@ mod tests {
             prefetch_table(case, mode, reads, budget);
             // The paired fixture requires time and y markers to overlap.
             // Only its time units change between statements on this table.
-            let query = format!(
-                "SELECT (extract(epoch FROM s.time) * 1000)::bigint
-                 FROM zarr_zonal_stats_batch_by_time('{case}',
-                     ARRAY[zarr_gis.ST_AsEWKB(zarr_gis.ST_MakeEnvelope(110,20,130,40,3857))], 1, 2) s
-                 WHERE s.time_index = 1 AND s.count = 9 AND s.valid_count = 9 AND s.avg = 122"
-            );
+            let query = coordinate_slice_query(case);
             for (i, &millis) in times.iter().enumerate() {
                 assert_eq!(Spi::get_one::<i64>(&query).unwrap(), Some(millis), "{case}");
                 let stats = http_case_stats(case);

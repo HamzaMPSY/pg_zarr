@@ -151,8 +151,10 @@ limit of four reads lets pg_zarr check two coordinates at once. For example,
 it can look up time and latitude together, then longitude as soon as a
 slot opens. Each coordinate reserves two request slots and up to 2 MiB
 for metadata. With fewer than four slots or less than 4 MiB available,
-the scan checks one coordinate at a time. The same limits also apply
-when reading coordinate values.
+the scan checks one coordinate at a time.
+
+By default, pg_zarr then reads the values of one coordinate at a time.
+If one axis spans multiple chunks, those downloads can overlap.
 
 A new query reads the metadata again. If the source changes the time units,
 the next query uses the new units. With [consolidated v2 metadata](#use-a-consolidated-zarr-v2-snapshot),
@@ -387,6 +389,22 @@ or an unreadable manifest fail the query. The scan never checks loose files
 for updates or falls back to them. Coordinate and value chunks still come
 from the store. Publish chunks and metadata together under a versioned path.
 A stale manifest can silently give incorrect results.
+
+With `consolidated_v2 'true'`, pg_zarr can download coordinate values
+for several axes together. For example, an hourly weather query can
+fetch time, latitude and longitude at once. Each required axis must need
+just one unsharded chunk, and the sum of the chunks' encoded size limits
+must fit within `max_inflight_bytes`. A time axis can span many chunks
+in the store. Selecting an hour by index can require just one of them.
+
+With two read slots, the third download can start when a slot opens.
+With one slot or too little space for the group, pg_zarr reads one
+axis at a time. It always decodes the axes in order and checks each
+chunk against its own size limit.
+
+For these scans on `https://` stores, pg_zarr offers HTTP/2 so several
+requests can share a connection. Servers that use HTTP/1.1 still work.
+Ordinary HTTPS scans keep using HTTP/1.1. The S3 client is unchanged.
 
 `EXPLAIN ANALYZE` shows `Zarr Metadata Source` and the actual metadata GET
 count. This option does not change inspection functions or enable consolidated

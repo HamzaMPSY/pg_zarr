@@ -224,26 +224,43 @@ These direct reads and the local examples below use different products, masks an
 
 ### One hour with concurrent coordinate lookups
 
-To see how the reader affects a short query, request one hour for the
-Netherlands and all twelve provinces.
+A one-hour query for the Netherlands and all twelve provinces needs one
+global temperature chunk. Finding the right grid can cost more requests
+than reading it.
+
+Run the first command to check each metadata object separately. The
+second reads a single manifest called `.zmetadata`. The example checks
+both results against an independent decode of the original temperature
+chunk. Add `--weather-backend s3` to either command to use anonymous S3.
 
 ```sh
-uv run --python 3.11 --script examples/earth/https.py --cases series --hours 1 --repeat 5 > one-hour.json
+uv run --python 3.11 --script examples/earth/https.py --cases series --hours 1 --repeat 5 > direct.json
+uv run --python 3.11 --script examples/earth/https.py --cases series --hours 1 --repeat 5 --weather-consolidated > manifest.json
 ```
 
-The reader can now [look up two coordinates at once](usage.md#limit-concurrent-reads)
-with the default read limit. Each query still makes 20 requests. Sixteen
-read metadata, three read the coordinate values and one reads the global
-temperature grid. Both builds returned the same 13 results and read
-2,337,744 encoded bytes per query.
+The public store can change. A successful check covers only the hour
+and regions you requested. For production, use [consolidated metadata](usage.md#use-a-consolidated-zarr-v2-snapshot)
+only when you know the manifest and chunks belong to the same version.
 
-We timed eight pairs of queries over HTTPS, alternating which release
-build ran first. The median was **4.05 seconds** on `0d59579` and
-**3.73 seconds** with concurrent coordinate lookups. The new build was
-faster in five of the eight pairs. The timer covered the whole query,
-including fetching results. Network conditions and remote caches can
-affect the outcome. We used two disposable PostgreSQL 14.13 instances
-with PostGIS 3.5.3 on ARM64 macOS, one for each build.
+| One hour, 13 regions | Metadata GETs | Coordinate GETs | Temperature GETs | Encoded bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Default | 16 | 3 | 1 | 2,337,744 |
+| With the manifest | 1 | 3 | 1 | 2,468,456 |
+
+The manifest saved 15 requests but transferred 130,712 extra bytes.
+It describes other arrays too. Both queries read the same 2,329,659
+bytes of temperature data and returned the same 13 results.
+
+At the [default read limit](usage.md#limit-concurrent-reads), the manifest
+query can download time, latitude and longitude together. To see how
+your connection affects the result, repeat the second command with
+`--max-concurrent-reads 1` and compare `median_seconds` under `layers`.
+
+In an earlier test of the default mode, checking metadata for two axes
+together reduced median query time from 4.05 seconds on `0d59579` to
+3.73 seconds. It was faster in five of eight alternating pairs over
+HTTPS. Both builds used PostgreSQL 14.13 and PostGIS 3.5.3 on ARM64
+macOS. Network conditions and provider caches can affect the timings.
 
 ### How much does one time selection cost?
 

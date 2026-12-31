@@ -331,6 +331,7 @@ def run(db, args):
             "time timestamptz, latitude float8, longitude float8, value real",
             "2m_temperature",
             max_concurrent_reads=args.max_concurrent_reads,
+            consolidated_v2="true" if args.weather_consolidated else "false",
             spatial_srid="4326",
             time_from_attrs="true",
         )
@@ -396,6 +397,11 @@ if __name__ == "__main__":
         default="https",
         help="Read ERA5 with HTTPS (default) or anonymous S3 over TLS. Satellite reads always use HTTPS.",
     )
+    parser.add_argument(
+        "--weather-consolidated",
+        action="store_true",
+        help="Test the ERA5 .zmetadata manifest. It can be stale. Results are checked against the original data.",
+    )
     parser.add_argument("--fields", type=int, default=1000)
     parser.add_argument("--hours", type=int, default=3)
     parser.add_argument("--repeat", type=int, default=1)
@@ -408,10 +414,11 @@ if __name__ == "__main__":
         help="Maximum simultaneous object reads per scan (default 4). Use 1 for serial reads.",
     )
     args = parser.parse_args()
-    if args.weather_backend == "s3" and not {"weather", "series"}.intersection(
-        args.cases
-    ):
-        parser.error("--weather-backend s3 requires the weather or series case")
+    if not {"weather", "series"}.intersection(args.cases):
+        if args.weather_backend == "s3":
+            parser.error("--weather-backend s3 requires the weather or series case")
+        if args.weather_consolidated:
+            parser.error("--weather-consolidated requires the weather or series case")
     if not (
         1 <= args.fields <= 1000 and 1 <= args.hours <= 24 and 1 <= args.repeat <= 5
     ):
@@ -423,6 +430,8 @@ if __name__ == "__main__":
             ).fetchone()
             layers = []
             for layer in run(db, args):
+                if layer["case"] in ("weather", "series"):
+                    layer["consolidated_v2"] = args.weather_consolidated
                 layers.append(layer)
                 print(
                     layer["case"],
