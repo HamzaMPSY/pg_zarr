@@ -8,6 +8,20 @@ Query Zarr arrays from PostgreSQL and calculate point samples and polygon statis
 
 ![PostGIS selection of nine Zarr cells across two chunks, with a mean of 122 and the matching SQL](site/preview.png)
 
+## Query real Sentinel and weather data
+
+[Try the Earth observation guide](docs/earth.md) for a country and nine districts, 1,000 farm fields, hourly provincial temperature or your own GeoJSON polygons. With pg_zarr, PostGIS and uv installed, run the following from the checkout.
+
+```sh
+# Sentinel-1 VV and Sentinel-2 NDVI for San Marino and its districts
+uv run --python 3.11 --script examples/earth/run.py --case san-marino --verify
+
+# ERA5 temperature for the Netherlands and all twelve provinces
+uv run --python 3.11 --script examples/earth/run.py --case netherlands --hours 3 --verify
+```
+
+The FDW reads [the global ERA5 Zarr store](examples/earth/remote.sql) directly. The example converts bounded Sentinel GeoTIFF windows to local Zarr. Each polygon uses the original grid's cell centers. Run `--self-check` for an offline test after dependency installation.
+
 ## One scan for many parcels
 
 For a table of parcels with unique IDs, send their polygons together. Each input gets a separate result, including overlaps. The batch reads each selected data chunk once and skips the chunks between distant parcels.

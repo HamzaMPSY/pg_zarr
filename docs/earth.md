@@ -1,0 +1,80 @@
+# Country, administrative region and field statistics from Earth observation data
+
+The [runner](../examples/earth/run.py) reads real Sentinel imagery or ERA5 weather, prepares native-resolution Zarr windows and queries them through PostgreSQL and PostGIS. It reports one row per input region for each acquisition. The examples use public read access. They need no cloud account.
+
+## Run it
+
+Use a non-root account with [pg_zarr and PostGIS installed](development.md) for the PostgreSQL selected by `pg_config`. Install [uv](https://docs.astral.sh/uv/) for the pinned Python dependencies. Start from the repository root. Each run starts a disposable database on a private Unix socket and removes it on exit. The script writes JSON to stdout and progress to stderr. Choose new output filenames to avoid overwriting results with shell redirection.
+
+```sh
+# Verify tile boundaries, holes, missing data and input validation without downloading any geodata.
+uv run --python 3.11 --script examples/earth/run.py --self-check
+
+# Three hourly temperatures for the Netherlands and twelve provinces.
+uv run --python 3.11 --script examples/earth/run.py \
+  --case netherlands --start 2024-08-12T12:00:00Z --hours 3 --verify > weather.json
+
+# One country and nine districts, independently for radar and optical imagery.
+uv run --python 3.11 --script examples/earth/run.py \
+  --case san-marino --verify > san-marino.json
+
+# Dutch crop and grassland parcels. Try 100 first.
+uv run --python 3.11 --script examples/earth/run.py \
+  --case fields --fields 1000 --verify > fields.json
+```
+
+The first invocation downloads the Python environment. Live cases require internet access and the public services can change. The machine running PostgreSQL needs HTTPS access to Google Cloud Storage for ERA5. The satellite adapter requests a short-lived read token from Microsoft Planetary Computer. It reads ranges of source GeoTIFFs and writes no signed links to the report.
+
+### Bring your own areas
+
+Pass a local RFC 7946 GeoJSON Polygon, MultiPolygon, Feature or FeatureCollection in longitude, latitude order. Use unique feature IDs. Missing IDs default to one-based file position. Include holes in polygon interiors. Use up to 4,096 non-empty, valid 2D polygons within 16 MiB of GeoJSON. Split antimeridian crossings first. This example computes statistics for areas. Lines and points require different sampling rules.
+
+```sh
+# The included file has a large area with a hole and a disjoint two-part area.
+uv run --python 3.11 --script examples/earth/run.py \
+  --case custom --geojson examples/earth/areas.geojson --products s1 \
+  --s1-item S1A_IW_GRDH_1SDV_20240831T172528_20240831T172553_055460_06C3E8_rtc \
+  --tile-size 2048 --verify > areas.json
+
+# For weather alone, supply your own file and the first UTC hour.
+uv run --python 3.11 --script examples/earth/run.py \
+  --case custom --geojson regions.geojson --products weather \
+  --start 2024-08-12T12:00:00Z --hours 2 --verify > regions.json
+```
+
+For optical data use `--products s2 --s2-item ITEM_ID`. To request all sources, use `--products s1 s2 weather` with both item IDs. Choose items covering your area from the [Planetary Computer catalog](https://planetarycomputer.microsoft.com/explore). The [presets](../examples/earth/run.py) include working IDs. With `--case custom` the combined feature envelope determines the satellite window. Adding `--geojson` to a built-in satellite preset appends regions but keeps the preset window. Split distant groups into separate runs. The script reads one scene per sensor and does no mosaicking.
+
+The geometries stay on the machine. Which remote objects and byte ranges are fetched may reveal the area of interest. Use `--keep-zarr NEW_DIRECTORY` to retain the temporary v2 grids. Each report layer then supplies its store directory. Inside a store, e.g. `r0_c0/value` is the first tile's value array with sibling `x` and `y` coordinates. Use [the table definition](../examples/earth/zonal.py) to read a retained tile. An interrupted run may leave an incomplete retained directory. Use a fresh directory on retry.
+
+## Interpret the measurements
+
+- **[Sentinel-1 RTC](https://planetarycomputer.microsoft.com/api/stac/v1/collections/sentinel-1-rtc)** uses VV gamma naught in linear power. The result averages linear values. Nodata and nonfinite samples are excluded.
+- **[Sentinel-2 L2A](https://planetarycomputer.microsoft.com/dataset/sentinel-2-l2a)** uses same-grid 10 m red B04 and near-infrared B08. The adapter reads [BOA offsets and quantification](https://sentiwiki.copernicus.eu/web/s2-products) from the product metadata and calculates NDVI per pixel. It retains valid DN, nonnegative reflectance and a positive denominator. Each native 20 m scene classification label covers four 10 m cells. The example keeps classes 4, 5 and 6 (vegetation, bare or nonvegetated surfaces, and water). This policy affects the average. It does not isolate cropland or guarantee cloud-free pixels.
+- **[Google ARCO ERA5](https://github.com/google-research/arco-era5)** supplies hourly 2 m air temperature in kelvin. Subtract 273.15 for Celsius. The FDW reads the original global v2 array directly over HTTPS with an indexed time selection. The adapter checks returned timestamps, maps east-positive longitude to the conventional signed range and preserves the quarter-degree cell centers. It writes only the selected regional window to local Zarr with an explicit geographic CRS for the common zonal query. The remote object layout requires a global data chunk per hour even for tiny regions. Select 1–24 finalized hours, up to 2 million returned cells in total.
+- **Boundaries** come from [Dutch Kadaster administrative areas](https://www.pdok.nl/ogc-apis/-/article/bestuurlijke-gebieden) and the [RVO BRP parcel service](https://www.pdok.nl/ogc-apis/-/article/basisregistratie-gewaspercelen-brp-). The fields case takes the first complete arable or grassland polygons in the window, up to 1,000 across eight pages. These live sources change. The test used 2025 field boundaries on 2024 imagery, so the result describes samples inside those outlines and makes no claim about crops that season.
+- **San Marino** uses [geoBoundaries ADM0](https://www.geoboundaries.org/api/current/gbOpen/SMR/ADM0/) derived from Istat 2026 (CC BY 4.0) and [ADM1](https://www.geoboundaries.org/api/current/gbOpen/SMR/ADM1/) from [OpenStreetMap contributors](https://www.openstreetmap.org/copyright) and Wambacher, 2017 (ODbL 1.0). The code pins both snapshot URLs. The country and district outlines differ slightly. Calculate the country independently. Adding district counts can also double-count centers on shared boundaries.
+
+The satellite data are derived from modified Copernicus Sentinel data (2024). ERA5 is produced by ECMWF for the Copernicus Climate Change Service. See the source catalogs for attribution and use conditions. The repository contains code and illustrative custom geometry. Live datasets are fetched at runtime.
+
+## How the query scales
+
+Each native raster window is partitioned by disjoint pixel indexes, preserving the original center coordinates across tile edges. The adapter writes up to 256 × 256 pixels per Zarr chunk. Each tile uses the existing [batch function](usage.md#calculate-statistics-for-many-polygons) with CF decoding. `ST_Covers` includes boundary centers. All reductions are unweighted by surface area. For a regional average, the runner divides the sum of valid pixel values across tiles by the sum of their valid counts.
+
+`count` includes masked centers, `valid_count` excludes them. With zero valid values the sum, mean and extrema are null. A field can contain no center. `coverage` describes the polygon relative to the rectangular grid footprint (`full`, `partial` or `outside`). It is independent of cloud, radar or other masks. A partial result only describes the part inside that window.
+
+The satellite adapter bounds each native window at 25 million pixels. Source windows and masks must fit in client memory. Tiling bounds SQL work and does not make the source read unlimited. Choose `--tile-size` between 64 and 3072, default 1024. The script limits each grid to 4,096 tiles and splits batches by candidate cells, region count, EWKB size and possible chunk memberships. The extension's 10-million-cell limit remains in effect per batch.
+
+## Measured examples
+
+Local PostgreSQL 14.13, PostGIS 3.5.3, ARM64 macOS, development build. `--verify` independently tested every region against the unsplit grid using Shapely and NumPy. For ERA5 it also compared the returned samples with an independent Blosc decode of the global source chunk. These are single runs with variable machine load. Timings include local tile writing, projection, PostgreSQL scans and result merging. They exclude remote downloads, database startup and independent checks.
+
+| Case | Input | Result | Zarr + SQL |
+| --- | --- | --- | ---: |
+| San Marino and 9 districts | Sentinel-1, July 28 2024 | Country mean VV 0.203936 across 610,709 centers | 13.35 s |
+| Same outlines | Sentinel-2, July 28 2024 | Country mean NDVI 0.473320 across 610,616 valid centers | 14.92 s |
+| 100 Dutch fields | VV on Aug 31 and NDVI on Aug 12 2024 | 99 fields with samples per product | 3.95 s / 3.52 s |
+| 1,000 Dutch fields | Same two scenes | 973 fields with samples per product | 10.86 s / 11.85 s |
+| Custom polygon with a hole and a MultiPolygon | Sentinel-1, Aug 31 2024 | 12,106,038 and 379 covered centers respectively | 77.24 s |
+| Netherlands and 12 provinces | ERA5, Aug 12 2024 at 12, 13 and 14 UTC | Country means 300.3945, 301.3860 and 302.1195 K across 86 centers each | 0.46–0.80 s per hour |
+
+For a standalone FDW check run [remote.sql](../examples/earth/remote.sql) with psql in a development database as a role allowed to define HTTPS servers. It rolls back its catalog changes. The rectangular filter is wider than the Netherlands. It selected one data chunk out of 1,323,648 and returned 357 centers, with 15 metadata reads, two coordinate reads and one 2,329,659-byte temperature read per scan. The plan and result query each perform a scan. Projecting timestamps in the Python workflow also reads time coordinates.

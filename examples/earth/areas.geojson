@@ -1,0 +1,29 @@
+{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "type": "Feature",
+      "id": "window-with-hole",
+      "properties": {"description": "Illustrative study area in the Netherlands"},
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [[5.42,52.30],[5.98,52.30],[5.98,52.59],[5.42,52.59],[5.42,52.30]],
+          [[5.55,52.40],[5.55,52.44],[5.61,52.44],[5.61,52.40],[5.55,52.40]]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "two-plots",
+      "properties": {},
+      "geometry": {
+        "type": "MultiPolygon",
+        "coordinates": [
+          [[[5.57,52.47],[5.572,52.47],[5.571,52.472],[5.57,52.47]]],
+          [[[5.66,52.48],[5.663,52.48],[5.663,52.482],[5.66,52.48]]]
+        ]
+      }
+    }
+  ]
+}
