@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
+import gzip
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -27,6 +28,9 @@ MODES = {
     "no_etag",
     "oversize_metadata",
     "plain",
+    "prefetch_spatial",
+    "prefetch_stall",
+    "prefetch_time",
     "range_200",
     "redirect_chunk",
     "split_time",
@@ -53,6 +57,8 @@ class CaseStats:
         self.ranges: Counter[str] = Counter()
         self.if_matches: Counter[str] = Counter()
         self.accept_encodings: Counter[str] = Counter()
+        self.first_arrived = threading.Event()
+        self.second_sent = threading.Event()
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -112,13 +118,15 @@ def decode_segments(path: str) -> list[str] | None:
 
 
 def fixture_object(
-    fixture: str, object_segments: list[str], *, split_time: bool = False
+    fixture: str, object_segments: list[str], *, split_time: bool, split_data: bool
 ) -> tuple[Path, str] | None:
     if fixture not in FIXTURES or not object_segments:
         return None
     key = "/".join(object_segments)
     if split_time and key == "nested/time/1":
         object_segments = ["nested", "time", "0"]
+    if split_data and key == "nested/raw/1.0.0":
+        object_segments = ["nested", "raw", "0.0.0"]
     fixture_root = (FIXTURE_ROOT / fixture).resolve()
     candidate = fixture_root.joinpath(*object_segments).resolve(strict=False)
     try:
@@ -229,7 +237,10 @@ class Handler(BaseHTTPRequestHandler):
             self.send_empty(404)
             return
         split_time = fixture == "e2e.zarr" and mode.startswith("split_time")
-        resolved = fixture_object(fixture, segments[4:], split_time=split_time)
+        split_data = fixture == "e2e.zarr" and mode == "prefetch_time"
+        resolved = fixture_object(
+            fixture, segments[4:], split_time=split_time, split_data=split_data
+        )
         if resolved is None:
             self.send_empty(400)
             return
@@ -294,9 +305,25 @@ class Handler(BaseHTTPRequestHandler):
                     body = body[:-1]
                 elif mode == "split_time_overflow":
                     body = struct.pack("<d", 1e30)
+        if split_data:
+            # Two 3x4 float32 planes in one spatial window.
+            if object_key == "nested/raw/.zarray":
+                body = json.dumps({**json.loads(body), "chunks": [1, 3, 4]}).encode()
+            elif object_key == "nested/raw/0.0.0":
+                body = body[:48]
+            elif object_key == "nested/raw/1.0.0":
+                body = body[48:]
+        stall_data = mode == "prefetch_stall" and object_key.startswith("nested/raw/0.")
+        if mode == "prefetch_stall" and object_key == "nested/raw/.zarray":
+            meta = {**json.loads(body), "compressor": {"id": "gzip", "level": 1}}
+            body = json.dumps(meta).encode()
+        if stall_data:
+            body = gzip.compress(body, compresslevel=1, mtime=0)
         etag = f'"{sha256(body).hexdigest()}"'
-        if (mode == "stall_chunk" and object_key == "nested/raw/0.0.0") or (
-            mode == "split_time_stall" and object_key == "nested/time/1"
+        if (
+            stall_data
+            or (mode == "stall_chunk" and object_key == "nested/raw/0.0.0")
+            or (mode == "split_time_stall" and object_key == "nested/time/1")
         ):
             self.send_response(200)
             self.send_header("Content-Length", str(len(body)))
@@ -321,11 +348,30 @@ class Handler(BaseHTTPRequestHandler):
             self.send_empty(412)
             return
         if range_header is None:
+            # Both data requests must arrive before either can finish. Send
+            # the second body first, regardless of handler arrival order.
+            release = None
+            if mode in {"prefetch_spatial", "prefetch_time"}:
+                second = "nested/raw/1.0.0" if split_data else "nested/raw/0.1.0"
+                with STATS_LOCK:
+                    stats = STATS[case]
+                if object_key == "nested/raw/0.0.0":
+                    stats.first_arrived.set()
+                    if not stats.second_sent.wait(5):
+                        self.send_empty(409)
+                        return
+                elif object_key == second:
+                    if not stats.first_arrived.wait(5):
+                        self.send_empty(409)
+                        return
+                    release = stats.second_sent
             self.send_response(200)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("ETag", etag)
             self.end_headers()
             self.wfile.write(body)
+            if release is not None:
+                release.set()
             return
         if mode == "range_200":
             self.send_response(200)

@@ -315,6 +315,12 @@ pub(super) enum ZonalScan {
     TimeRange(IndexBounds),
 }
 
+/// The clipped selection to install when its single ordered request arrives.
+pub(super) struct BatchWindow {
+    plan: ScanPlan,
+    indices: Vec<u64>,
+}
+
 /// Keep partial coordinates outside the planner's zero-based, full-axis vectors.
 struct ProjectedTime {
     axis: usize,
@@ -1619,6 +1625,82 @@ impl ZarrFdw {
         self.restrict_to_horizontal_bounds(axes, bounds)
     }
 
+    /// All direct windows reserve the complete encoded limit, including at
+    /// padded edges. Local reads already have an effective concurrency of one.
+    pub(super) fn batch_prefetch_depth(&self) -> ZarrFdwResult<usize> {
+        let meta = self.axis_meta.as_ref().expect("metadata set in begin_scan");
+        if self.max_concurrent_reads == 1 || !matches!(meta.storage_layout, StorageLayout::Direct) {
+            return Ok(1);
+        }
+        let dtype = self.dtype.expect("dtype set in begin_scan");
+        let codec = self.codec.as_ref().expect("codec set in begin_scan");
+        let (_, _, expected) = checked_chunk_layout(meta, dtype.itemsize())?;
+        let limit = codec.encoded_read_limit(expected)?;
+        // The serial path reports a request too large for even one slot.
+        Ok(self
+            .max_concurrent_reads
+            .min(self.max_inflight_bytes / limit)
+            .max(1))
+    }
+
+    /// Plan one sparse window without replacing the active selection or
+    /// resetting the ordered queue. The caller only queues single slices.
+    pub(super) fn prefetch_batch_window(
+        &mut self,
+        base: &Selection,
+        axes: HorizontalAxes,
+        bounds: [IndexBounds; 2],
+    ) -> ZarrFdwResult<BatchWindow> {
+        self.process_pending_interrupt()?;
+        let meta = self.axis_meta.as_ref().expect("metadata set in begin_scan");
+        let mut filter = vec![None; self.rank];
+        filter[axes.x] = Some(bounds[0]);
+        filter[axes.y] = Some(bounds[1]);
+        let selection = base.clone().intersect(Selection::from_axis_bounds(filter));
+        let plan = ScanPlanner::new(meta).plan(selection)?;
+        let mut indices = Vec::new();
+        if plan.chunks_selected() != 1
+            || !ChunkIndexCursor::new(plan.axis_chunk_ranges())?.next_into(&mut indices)
+        {
+            return Err(ZarrFdwError::InvalidMetadata(
+                "prefetched batch window must select exactly one chunk".to_string(),
+            ));
+        }
+        let request = self.chunk_request(indices.clone(), false)?.ok_or_else(|| {
+            ZarrFdwError::InvalidMetadata("batch window requires a direct chunk".to_string())
+        })?;
+        if !self.schedule_chunk_request(request)? {
+            return Err(ZarrFdwError::InvalidMetadata(
+                "batch prefetch exceeded the reserved request window".to_string(),
+            ));
+        }
+        Ok(BatchWindow { plan, indices })
+    }
+
+    pub(super) fn load_batch_window(&mut self, window: BatchWindow) -> ZarrFdwResult<()> {
+        if self.pending {
+            return Err(ZarrFdwError::InvalidMetadata(
+                "previous batch window was not fully consumed".to_string(),
+            ));
+        }
+        // Free the previous decoded buffer before decoding another chunk.
+        self.chunk_bytes = Vec::new();
+        let encoded = self.take_prefetched_chunk()?.ok_or_else(|| {
+            ZarrFdwError::InvalidMetadata("missing prefetched batch window".to_string())
+        })?;
+        if self.current_chunk != window.indices {
+            return Err(ZarrFdwError::InvalidMetadata(
+                "prefetched chunk does not match the batch window".to_string(),
+            ));
+        }
+        self.metrics
+            .set_chunk_selection(window.plan.chunks_total(), 1);
+        self.selection = window.plan.into_selection();
+        self.load_chunk(encoded)?;
+        self.pending = true;
+        Ok(())
+    }
+
     /// Narrow a rank-2-or-greater scan with semantic `[x, y]` bounds.
     pub(super) fn restrict_to_horizontal_bounds(
         &mut self,
@@ -1644,11 +1726,20 @@ impl ZarrFdw {
         &mut self,
         limit: usize,
         time: Option<(usize, usize)>,
+        prefetched: bool,
         mut visit: impl FnMut(HorizontalCell, Option<Cell>) -> ZarrFdwResult<()>,
     ) -> ZarrFdwResult<()> {
         let dtype = self.dtype.expect("dtype set in begin_scan");
         let mut remaining = limit;
-        while remaining > 0 && self.ensure_selected_cell_ready()? {
+        while remaining > 0 {
+            if prefetched {
+                // Never let an incomplete block advance into the next window.
+                if !self.pending || !self.current_cell_matches_selection()? {
+                    break;
+                }
+            } else if !self.ensure_selected_cell_ready()? {
+                break;
+            }
             self.process_pending_interrupt()?;
             let started = Instant::now();
             let (axes, xs, ys) = self.spatial_horizontal_coordinates()?;
@@ -2250,6 +2341,12 @@ impl ZarrFdw {
 
     fn next_prefetched_chunk(&mut self) -> ZarrFdwResult<Option<CachedObject>> {
         self.fill_prefetch_window()?;
+        self.take_prefetched_chunk()
+    }
+
+    /// Consume only the next ordered result. Sparse batches supply their own
+    /// clipped window order, so they must never refill from the base cursor.
+    fn take_prefetched_chunk(&mut self) -> ZarrFdwResult<Option<CachedObject>> {
         let evictions_before = self.compressed_cache.evictions();
         let outcome = {
             let runtime = &self.store.rt;

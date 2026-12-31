@@ -1202,6 +1202,118 @@ mod tests {
     }
 
     #[pg_test]
+    fn zarr_http_batch_prefetch_overlaps_only_selected_windows() {
+        install_postgis_in_test_schema();
+        create_http_e2e_wrapper();
+        for (case, mode, reads) in [
+            ("batch_serial", "plain", 1),
+            ("batch_overlap", "prefetch_spatial", 2),
+        ] {
+            prefetch_table(case, mode, reads, 4 << 20);
+            // Reverse the chunk order in the input and repeat a region.
+            // The fixture withholds the first body until the second is sent.
+            let query = format!(
+                r#"SELECT array_agg(avg ORDER BY region_index)
+                   FROM zarr_zonal_stats_batch('{case}',
+                     ARRAY[zarr_gis.ST_AsEWKB(zarr_gis.ST_MakeEnvelope(100,40,110,50,3857)),
+                           zarr_gis.ST_AsEWKB(zarr_gis.ST_MakeEnvelope(100,10,110,20,3857)),
+                           zarr_gis.ST_AsEWKB(zarr_gis.ST_MakeEnvelope(100,40,110,50,3857))],
+                     '{{"time":{{"index":1}}}}')"#
+            );
+            assert_eq!(
+                Spi::get_one::<Vec<f64>>(&query).unwrap(),
+                Some(vec![135.5, 105.5, 135.5])
+            );
+            assert_raw_gets(case, &["0.0.0", "0.1.0"]);
+        }
+
+        // Refill a two-slot queue and apply the absent final chunk's fill.
+        for (case, reads) in [("batch_all_serial", 1), ("batch_refill", 2)] {
+            prefetch_table(case, "plain", reads, 4 << 20);
+            let query = format!(
+                r#"SELECT array_agg(avg ORDER BY region_index)
+                   FROM zarr_zonal_stats_batch('{case}',
+                     ARRAY[zarr_gis.ST_AsEWKB(zarr_gis.ST_MakeEnvelope(100,10,110,20,3857)),
+                           zarr_gis.ST_AsEWKB(zarr_gis.ST_MakeEnvelope(140,10,150,20,3857)),
+                           zarr_gis.ST_AsEWKB(zarr_gis.ST_MakeEnvelope(100,40,110,50,3857)),
+                           zarr_gis.ST_AsEWKB(zarr_gis.ST_MakeEnvelope(140,40,150,50,3857))],
+                     '{{"time":{{"index":1}}}}')"#
+            );
+            assert_eq!(
+                Spi::get_one::<Vec<f64>>(&query).unwrap(),
+                Some(vec![105.5, 109.5, 135.5, -7.5])
+            );
+            assert_raw_gets(case, &["0.0.0", "0.0.1", "0.1.0", "0.1.1"]);
+        }
+    }
+
+    fn prefetch_table(case: &str, mode: &str, reads: usize, bytes: usize) {
+        let server = format!("{case}_store");
+        create_http_e2e_server(&server, case, mode, "e2e.zarr");
+        Spi::run(&format!(
+            "ALTER SERVER {server} OPTIONS (ADD compressed_cache_bytes '0',
+                ADD max_concurrent_reads '{reads}', ADD max_inflight_bytes '{bytes}')"
+        ))
+        .unwrap();
+        create_http_time_y_x_table(case, &server, "nested/raw", false);
+    }
+
+    fn assert_raw_gets(case: &str, expected: &[&str]) {
+        let stats = http_case_stats(case);
+        let mut keys = Vec::new();
+        for (path, count) in stats["paths"].as_object().unwrap() {
+            if let Some(key) = path.strip_prefix("nested/raw/")
+                && !matches!(
+                    key,
+                    ".zarray" | ".zattrs" | ".zgroup" | ".zmetadata" | "zarr.json"
+                )
+            {
+                assert_eq!(count, 1, "{stats}");
+                keys.push(key);
+            }
+        }
+        keys.sort_unstable();
+        assert_eq!(keys, expected, "{stats}");
+    }
+
+    #[pg_test]
+    fn zarr_http_series_prefetch_overlaps_time_in_one_window() {
+        install_postgis_in_test_schema();
+        create_http_e2e_wrapper();
+        prefetch_table("time_overlap", "prefetch_time", 2, 4 << 20);
+        let query = "SELECT array_agg(avg ORDER BY time_index)
+            FROM zarr_zonal_stats_batch_by_time('time_overlap',
+              ARRAY[zarr_gis.ST_AsEWKB(zarr_gis.ST_MakeEnvelope(100,10,110,20,3857))], 0, 2)";
+        assert_eq!(
+            Spi::get_one::<Vec<f64>>(query).unwrap(),
+            Some(vec![5.5, 105.5])
+        );
+        assert_raw_gets("time_overlap", &["0.0.0", "1.0.0"]);
+    }
+
+    #[pg_test]
+    fn zarr_http_batch_prefetch_respects_limits_and_cancels() {
+        install_postgis_in_test_schema();
+        create_http_e2e_wrapper();
+        // Four selected chunks. Each gzip read reserves 1 MiB plus the
+        // decoded 96 bytes. Stalling the bodies keeps those slots occupied.
+        let reservation = (1 << 20) + 96;
+        for (case, reads, budget, keys) in [
+            ("batch_slots", 2, 4 * reservation, &["0.0.0", "0.0.1"][..]),
+            ("batch_bytes", 4, reservation, &["0.0.0"][..]),
+        ] {
+            prefetch_table(case, "prefetch_stall", reads, budget);
+            let query = format!(
+                r#"SELECT * FROM zarr_zonal_stats_batch('{case}',
+                    ARRAY[zarr_gis.ST_AsEWKB(zarr_gis.ST_MakeEnvelope(100,10,150,50,3857))],
+                    '{{"time":{{"index":1}}}}')"#
+            );
+            assert_stalled_query_times_out(&query);
+            assert_raw_gets(case, keys);
+        }
+    }
+
+    #[pg_test]
     fn zarr_local_series_matches_each_batch_including_empty_and_missing_cells() {
         install_postgis_in_test_schema();
         create_local_e2e_wrapper();
