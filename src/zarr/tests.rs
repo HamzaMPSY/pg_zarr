@@ -1474,6 +1474,96 @@ mod tests {
         }
     }
 
+    #[pg_test]
+    fn zarr_http_coordinate_metadata_overlaps_and_refreshes() {
+        install_postgis_in_test_schema();
+        create_http_e2e_wrapper();
+        for (case, mode, reads, budget, times) in [
+            ("coord_serial", "plain", 1, 4 << 20, &[3600][..]),
+            ("coord_bytes", "plain", 4, 1 << 20, &[3600][..]),
+            (
+                "coord_pair",
+                "coord_overlap",
+                4,
+                4 << 20,
+                &[3600, 3_600_000][..],
+            ),
+        ] {
+            prefetch_table(case, mode, reads, budget);
+            // The paired fixture requires time and y markers to overlap.
+            // Only its time units change between statements on this table.
+            let query = format!(
+                "SELECT (extract(epoch FROM s.time) * 1000)::bigint
+                 FROM zarr_zonal_stats_batch_by_time('{case}',
+                     ARRAY[zarr_gis.ST_AsEWKB(zarr_gis.ST_MakeEnvelope(110,20,130,40,3857))], 1, 2) s
+                 WHERE s.time_index = 1 AND s.count = 9 AND s.valid_count = 9 AND s.avg = 122"
+            );
+            for (i, &millis) in times.iter().enumerate() {
+                assert_eq!(Spi::get_one::<i64>(&query).unwrap(), Some(millis), "{case}");
+                let stats = http_case_stats(case);
+                let paths = &stats["paths"];
+                for axis in ["time", "y", "x"] {
+                    for doc in ["zarr.json", ".zarray", ".zattrs"] {
+                        assert_eq!(paths[format!("nested/{axis}/{doc}")], i + 1, "{stats}");
+                    }
+                }
+                assert!(paths.get(".zmetadata").is_none(), "{stats}");
+            }
+        }
+    }
+
+    #[pg_test]
+    fn zarr_http_coordinate_metadata_obeys_limits_and_cancels() {
+        create_http_e2e_wrapper();
+        for (case, reads, mib, cap) in [
+            ("coord_stall_serial", 1, 4, 1),
+            ("coord_stall_bytes", 4, 1, 1),
+            ("coord_stall_group", 4, 4, 4),
+        ] {
+            prefetch_table(case, "coord_stall", reads, mib << 20);
+            assert_stalled_query_times_out(&format!("SELECT * FROM {case}"));
+            let stats = http_case_stats(case);
+            let mut pending = 0;
+            for (key, count) in stats["paths"].as_object().unwrap() {
+                if ["nested/time/", "nested/y/", "nested/x/"]
+                    .iter()
+                    .any(|p| key.starts_with(*p))
+                {
+                    assert!(
+                        key.ends_with("/zarr.json") || key.ends_with("/.zarray"),
+                        "{stats}"
+                    );
+                    pending += count.as_u64().unwrap();
+                }
+            }
+            assert!((1..=cap).contains(&pending), "{stats}");
+            assert_raw_gets(case, &[]);
+        }
+    }
+
+    #[pg_test]
+    fn zarr_http_coordinate_errors_follow_native_axis_order() {
+        create_http_e2e_wrapper();
+        for (mode, expected) in [
+            ("coord_bad_attrs", "nested/time/.zattrs"),
+            ("coord_bad_shape", "dimension has shape 2"),
+            ("coord_ambiguous", "both zarr.json and .zarray"),
+        ] {
+            prefetch_table(mode, mode, 4, 4 << 20);
+            let error = capture_query_error(&format!("SELECT * FROM {mode}"));
+            assert!(
+                error.contains("coordinate 'time'") && error.contains(expected),
+                "{error}"
+            );
+            assert_raw_gets(mode, &[]);
+        }
+        let stats = http_case_stats("coord_ambiguous");
+        assert!(
+            stats["paths"].get("nested/time/.zattrs").is_none(),
+            "{stats}"
+        );
+    }
+
     fn series_slice_query(case: &str, mode: &str, index: usize, bounds: &str) -> String {
         let server = format!("{case}_server");
         create_http_e2e_server(&server, case, mode, "e2e.zarr");
@@ -2263,6 +2353,16 @@ mod tests {
             );
             assert!(has("Zarr Data GET Calls: 1"), "plan: {plan:?}");
             assert!(has("Zarr Data Encoded Bytes: 96 bytes"), "plan: {plan:?}");
+
+            let stats = http_case_stats("v3_direct");
+            for axis in ["time", "y", "x"] {
+                assert!(
+                    stats["paths"]
+                        .get(format!("nested/{axis}/.zattrs"))
+                        .is_none(),
+                    "{stats}"
+                );
+            }
 
             let level1 = c
                 .select(

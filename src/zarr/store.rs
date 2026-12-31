@@ -556,7 +556,7 @@ pub(crate) struct ZarrStore {
 }
 
 impl ZarrStore {
-    fn block_on_interruptibly<T, F>(&self, future: F) -> ZarrFdwResult<T>
+    pub(super) fn block_on_interruptibly<T, F>(&self, future: F) -> ZarrFdwResult<T>
     where
         F: Future<Output = ZarrFdwResult<T>>,
     {

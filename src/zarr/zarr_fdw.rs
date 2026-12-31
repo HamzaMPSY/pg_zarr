@@ -20,7 +20,7 @@
 //! expressions — so strict geometry pushdown is deferred to v1 (chunk-extent
 //! catalog table); the MVP prunes on the `x`/`y`/`time` columns directly.
 
-use futures_util::FutureExt;
+use futures_util::{FutureExt, StreamExt, stream};
 use pgrx::datum::TimestampWithTimeZone;
 use pgrx::pg_sys;
 use serde_json::{Map, Value as JsonValue};
@@ -2970,19 +2970,13 @@ fn read_array_node(
     let v2_key = join_key(array_path, ".zarray");
     let [v3, v2] = read_format_markers(source, metrics, [v3_key, v2_key])?;
 
-    let node = match select_array_metadata_document(array_path, v3, v2)? {
-        ArrayMetadataDocument::V3(bytes) => match parse_v3_node(&bytes)? {
-            NodeMeta::Array(node) => Ok(*node),
-            NodeMeta::Group(_) => Err(ZarrFdwError::InvalidMetadata(format!(
-                "node '{array_path}' is a Zarr v3 group, expected an array"
-            ))),
-        },
-        ArrayMetadataDocument::V2(bytes) => {
-            let attributes =
-                read_array_attributes_optional(source, metrics, array_path)?.unwrap_or_default();
-            parse_v2_array(&bytes, attributes)
-        }
-    }?;
+    let document = select_array_metadata_document(array_path, v3, v2)?;
+    let attributes = if matches!(document, ArrayMetadataDocument::V2(_)) {
+        read_optional_metadata_object(source, metrics, &join_key(array_path, ".zattrs"))?
+    } else {
+        None
+    };
+    let node = parse_array_document(array_path, document, attributes)?;
     // Coordinate nodes share exactly the value array's ancestors. Reuse
     // that proof only within this scan, for siblings of the same format.
     // A root array has no ancestors and cannot establish this invariant.
@@ -2995,6 +2989,26 @@ fn read_array_node(
         validate_array_ancestors(source, metrics, array_path, node.format)?;
     }
     Ok(node)
+}
+
+fn parse_array_document(
+    array_path: &str,
+    document: ArrayMetadataDocument,
+    attributes: Option<Vec<u8>>,
+) -> ZarrFdwResult<ArrayNode> {
+    match document {
+        ArrayMetadataDocument::V3(bytes) => match parse_v3_node(&bytes)? {
+            NodeMeta::Array(node) => Ok(*node),
+            NodeMeta::Group(_) => Err(ZarrFdwError::InvalidMetadata(format!(
+                "node '{array_path}' is a Zarr v3 group, expected an array"
+            ))),
+        },
+        ArrayMetadataDocument::V2(bytes) => {
+            let attributes = parse_array_attributes(&join_key(array_path, ".zattrs"), attributes)?
+                .unwrap_or_default();
+            parse_v2_array(&bytes, attributes)
+        }
+    }
 }
 
 fn read_ome_group_attributes(
@@ -3154,22 +3168,109 @@ fn codec_pipeline_for_execution(meta: &ArrayMeta) -> ZarrFdwResult<CodecPipeline
     }
 }
 
+/// Hold at most two raw documents per axis: either both format markers or
+/// the selected v2 marker and its optional attributes.
+async fn fetch_coordinate_documents(
+    store: &ZarrStore,
+    path: &str,
+) -> ZarrFdwResult<(ArrayMetadataDocument, Option<Vec<u8>>)> {
+    let get =
+        |suffix| store.get_object_optional_owned(join_key(path, suffix), MAX_METADATA_OBJECT_BYTES);
+    let (v3, v2) = futures_util::future::try_join(get("zarr.json"), get(".zarray")).await?;
+    let document = select_array_metadata_document(path, v3, v2)?;
+    let attributes = if matches!(document, ArrayMetadataDocument::V2(_)) {
+        get(".zattrs").await?
+    } else {
+        None
+    };
+    Ok((document, attributes))
+}
+
+fn coordinate_metadata_error(name: &str, error: ZarrFdwError) -> ZarrFdwError {
+    ZarrFdwError::CoordinateReadError {
+        axis: name.to_string(),
+        error: format!("coordinate array metadata: {error}"),
+    }
+}
+
 fn read_coordinate_metadata(
     source: MetadataSource<'_>,
     metrics: &mut ZarrScanMetrics,
     value_path: &str,
-    value_format: ZarrFormat,
+    value: &ArrayNode,
+    names: &[String],
+) -> ZarrFdwResult<Vec<(ArrayNode, Option<f64>)>> {
+    let parent = array_parent_path(value_path);
+    let mut coordinates = Vec::with_capacity(names.len());
+    if let MetadataSource::Direct { store, window } = source
+        && window >= 4
+        && names.len() > 1
+        && !value_path.is_empty()
+        // join_key trims separators. Only reuse an identical parent path.
+        && !parent.ends_with('/')
+    {
+        // named_dimensions validated same-group names. Ordered buffering
+        // counts completed siblings too, and drops later requests immediately
+        // on an earlier validation error or a PostgreSQL interrupt.
+        let mismatch = store.block_on_interruptibly(async {
+            let mut pending = stream::iter(names)
+                .map(|name| async move {
+                    let path = join_key(parent, name);
+                    let result = fetch_coordinate_documents(store, &path).await;
+                    (path, result)
+                })
+                .buffered(window / 2);
+            for (name, &length) in names.iter().zip(&value.meta.shape) {
+                let (path, result) = pending.next().await.expect("one request per axis");
+                let (document, attributes) =
+                    result.map_err(|e| coordinate_metadata_error(name, e))?;
+                // Exactly one marker was present. The other was a missing GET.
+                metrics.record_remote_get(ReadKind::Metadata, None);
+                let bytes = match &document {
+                    ArrayMetadataDocument::V3(bytes) => bytes,
+                    ArrayMetadataDocument::V2(bytes) => {
+                        metrics.record_remote_get(
+                            ReadKind::Metadata,
+                            attributes.as_ref().map(Vec::len),
+                        );
+                        bytes
+                    }
+                };
+                metrics.record_remote_get(ReadKind::Metadata, Some(bytes.len()));
+                let node = parse_array_document(&path, document, attributes)
+                    .map_err(|e| coordinate_metadata_error(name, e))?;
+                if node.format != value.format {
+                    return Ok(Some((name, path, node.format)));
+                }
+                coordinates.push(validate_coordinate_metadata(node, name, length)?);
+            }
+            Ok(None)
+        })?;
+        if let Some((name, path, format)) = mismatch {
+            // The sibling proof does not cover a different format. Preserve
+            // the ancestor diagnostic after dropping all outstanding reads.
+            validate_array_ancestors(source, metrics, &path, format)
+                .map_err(|e| coordinate_metadata_error(name, e))?;
+            return Err(ZarrFdwError::InvalidMetadata(format!(
+                "array '{value_path}' and coordinate array '{name}' use different Zarr formats"
+            )));
+        }
+    } else {
+        for (name, &length) in names.iter().zip(&value.meta.shape) {
+            let dir = join_key(parent, name);
+            let node = read_array_node(source, metrics, &dir, Some((value_path, value.format)))
+                .map_err(|e| coordinate_metadata_error(name, e))?;
+            coordinates.push(validate_coordinate_metadata(node, name, length)?);
+        }
+    }
+    Ok(coordinates)
+}
+
+fn validate_coordinate_metadata(
+    node: ArrayNode,
     name: &str,
     expected_length: u64,
 ) -> ZarrFdwResult<(ArrayNode, Option<f64>)> {
-    let dir = join_key(array_parent_path(value_path), name);
-    let node =
-        read_array_node(source, metrics, &dir, Some((value_path, value_format))).map_err(|e| {
-            ZarrFdwError::CoordinateReadError {
-                axis: name.to_string(),
-                error: format!("coordinate array metadata: {e}"),
-            }
-        })?;
     let meta = &node.meta;
     meta.validate_coordinate()
         .map_err(|e| ZarrFdwError::CoordinateReadError {
@@ -3512,7 +3613,14 @@ fn read_array_attributes_optional(
     array_dir: &str,
 ) -> ZarrFdwResult<Option<Map<String, JsonValue>>> {
     let key = join_key(array_dir, ".zattrs");
-    let Some(bytes) = read_optional_metadata_object(source, metrics, &key)? else {
+    parse_array_attributes(&key, read_optional_metadata_object(source, metrics, &key)?)
+}
+
+fn parse_array_attributes(
+    key: &str,
+    bytes: Option<Vec<u8>>,
+) -> ZarrFdwResult<Option<Map<String, JsonValue>>> {
+    let Some(bytes) = bytes else {
         return Ok(None);
     };
     let value = serde_json::from_slice::<JsonValue>(&bytes).map_err(|error| {
@@ -3982,24 +4090,19 @@ impl ForeignDataWrapper<ZarrFdwError> for ZarrFdw {
                 let value_node = read_array_node(source, &mut self.metrics, &array_dir, None)?;
                 value_node.meta.validate()?;
                 let dimension_names = named_dimensions(&value_node, &array_dir)?;
-                let mut coordinate_nodes = Vec::with_capacity(dimension_names.len());
-                let mut coordinate_fill_values = Vec::with_capacity(dimension_names.len());
-                let mut aligned_nodes = Vec::with_capacity(dimension_names.len());
-                for (name, &length) in dimension_names.iter().zip(value_node.meta.shape.iter()) {
-                    let (coordinate, fill_value) = read_coordinate_metadata(
+                let (aligned_nodes, coordinate_fill_values): (Vec<_>, Vec<_>) =
+                    read_coordinate_metadata(
                         source,
                         &mut self.metrics,
                         &array_dir,
-                        value_node.format,
-                        name,
-                        length,
-                    )?;
-                    aligned_nodes.push(coordinate.clone());
-                    coordinate_nodes.push(Some(coordinate));
-                    coordinate_fill_values.push(fill_value);
-                }
+                        &value_node,
+                        &dimension_names,
+                    )?
+                    .into_iter()
+                    .unzip();
                 let dataset =
                     named_array_dataset(&array_dir, &value_node, &dimension_names, &aligned_nodes)?;
+                let coordinate_nodes = aligned_nodes.into_iter().map(Some).collect();
                 (
                     value_node,
                     dataset,

@@ -1,4 +1,4 @@
-"""Benchmark PostgreSQL reads from public HTTPS Zarr stores, with independent checks."""
+"""Benchmark public Zarr stores over HTTPS or anonymous S3 with independent checks."""
 # /// script
 # requires-python = ">=3.11,<3.13"
 # dependencies = [
@@ -38,6 +38,7 @@ S2 = (
     "https://objects.eodc.eu:443/e05ab01a9d56408d82ac32d69a5aae2a:202606-s02msil2a-eu/"
     "25/products/cpm_v270/S2C_MSIL2A_20260625T103621_N0512_R008_T31UFU_20260625T140409.zarr"
 )
+ERA5_S3 = STORE.replace("https://storage.googleapis.com/", "s3://", 1)
 B04 = "measurements/reflectance/r10m/b04"
 GRD = VV + "/measurements/grd"
 START = 1092348  # 2024-08-12T12:00:00Z
@@ -54,17 +55,24 @@ SERIES = """
 
 
 def register(db, name, url, columns, group, *, max_concurrent_reads, **options):
-    """Only pinned HTTPS URLs. There is no local store or fallback."""
-    if not url.startswith("https://"):
-        raise ValueError("HTTPS store required")
+    """Keep the S3 client on the same public ERA5 endpoint as the reference."""
+    extra = sql.SQL("")
+    if url == ERA5_S3 and url.startswith("s3://"):
+        extra = sql.SQL(
+            ", endpoint_url 'https://storage.googleapis.com', path_style_url 'true', "
+            "aws_region 'us-east-1', anonymous 'true'"
+        )
+    elif not url.startswith("https://"):
+        raise ValueError("Expected an HTTPS store or the public ERA5 S3 path")
     db.execute(
         sql.SQL(
             "CREATE SERVER {} FOREIGN DATA WRAPPER zarr_fdw "
-            "OPTIONS (store_url {}, max_concurrent_reads {})"
+            "OPTIONS (store_url {}, max_concurrent_reads {}{})"
         ).format(
             sql.Identifier(name),
             sql.Literal(url),
             sql.Literal(str(max_concurrent_reads)),
+            extra,
         )
     )
     args = sql.SQL(", ").join(
@@ -213,7 +221,7 @@ def verify_weather(index, zones, rows):
     return stamp
 
 
-def measure(db, repeat, query):
+def measure(db, repeat, query, *, backend="http"):
     runs = []
     first = None
     for _ in range(repeat):
@@ -222,14 +230,14 @@ def measure(db, repeat, query):
             rows, scans = query()
             elapsed = perf_counter() - started
         if not scans or any(
-            s["backend"] != "http"
+            s["backend"] != backend
             or not s["data_gets"]
             or not s["data_bytes"]
             or s["chunks_missing"]
             or s["gets"] != s["metadata_gets"] + s["coordinate_gets"] + s["data_gets"]
             for s in scans
         ):
-            raise RuntimeError(f"Expected successful direct HTTP reads: {scans}")
+            raise RuntimeError(f"Expected successful direct {backend} reads: {scans}")
         if first is None:
             first = rows
         elif rows != first:
@@ -314,10 +322,12 @@ def run(db, args):
             )
 
     if "weather" in args.cases or "series" in args.cases:
+        store = ERA5_S3 if args.weather_backend == "s3" else STORE
+        backend = "s3" if args.weather_backend == "s3" else "http"
         register(
             db,
             "air",
-            STORE,
+            store,
             "time timestamptz, latitude float8, longitude float8, value real",
             "2m_temperature",
             max_concurrent_reads=args.max_concurrent_reads,
@@ -332,6 +342,7 @@ def run(db, args):
                 db,
                 args.repeat,
                 lambda: weather_series(db, zones, batch, args.hours, notices),
+                backend=backend,
             )
             for hour in range(args.hours):
                 start = hour * len(zones)
@@ -340,7 +351,7 @@ def run(db, args):
                 )
             yield dict(
                 case="series",
-                store=STORE,
+                store=store,
                 array="2m_temperature",
                 units="K",
                 epsg=4326,
@@ -358,11 +369,12 @@ def run(db, args):
                 db,
                 args.repeat,
                 lambda: polygons(db, "air", zones, batches, selector, notices),
+                backend=backend,
             )
             stamp = verify_weather(index, zones, result["regions"])
             yield dict(
                 case="weather",
-                store=STORE,
+                store=store,
                 array="2m_temperature",
                 units="K",
                 epsg=4326,
@@ -378,6 +390,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     cases = ["radar", "fields", "areas", "weather"]
     parser.add_argument("--cases", nargs="+", choices=[*cases, "series"], default=cases)
+    parser.add_argument(
+        "--weather-backend",
+        choices=("https", "s3"),
+        default="https",
+        help="Read ERA5 with HTTPS (default) or anonymous S3 over TLS. Satellite reads always use HTTPS.",
+    )
     parser.add_argument("--fields", type=int, default=1000)
     parser.add_argument("--hours", type=int, default=3)
     parser.add_argument("--repeat", type=int, default=1)
@@ -390,6 +408,10 @@ if __name__ == "__main__":
         help="Maximum simultaneous object reads per scan (default 4). Use 1 for serial reads.",
     )
     args = parser.parse_args()
+    if args.weather_backend == "s3" and not {"weather", "series"}.intersection(
+        args.cases
+    ):
+        parser.error("--weather-backend s3 requires the weather or series case")
     if not (
         1 <= args.fields <= 1000 and 1 <= args.hours <= 24 and 1 <= args.repeat <= 5
     ):
