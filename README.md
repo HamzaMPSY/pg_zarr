@@ -4,6 +4,8 @@ Query Zarr arrays from PostgreSQL and calculate point samples and polygon statis
 
 **Ten neighboring parcels took 27 HTTP requests in one batch, down from 262 separate requests.** A consolidated Zarr v2 snapshot brought that to 8. [Reproduce the measurements](docs/performance.md) on the included fixtures.
 
+**A polygon with a hole covered 12.1 million Sentinel-1 pixel centers.** Median local Zarr writing and SQL time fell from 36.77 s to 5.31 s on a development build. [Run the benchmark](docs/earth.md#repeat-a-local-benchmark) and compare the results against Shapely.
+
 **Try the interactive grid** by opening [site/index.html](site/index.html) in a local checkout. Draw a parcel, switch time steps and copy the PostGIS query. The offline example uses the same 60 values as the SQL demo. When served over HTTP or HTTPS, the grid also offers a link to your selection.
 
 ![PostGIS selection of nine Zarr cells across two chunks, with a mean of 122 and the matching SQL](site/preview.png)
@@ -15,6 +17,9 @@ Query Zarr arrays from PostgreSQL and calculate point samples and polygon statis
 ```sh
 # Sentinel-1 VV and Sentinel-2 NDVI for San Marino and its districts
 uv run --python 3.11 --script examples/earth/run.py --case san-marino --verify
+
+# NDVI across two overlapping Sentinel-2 tiles near Amsterdam
+uv run --python 3.11 --script examples/earth/run.py --case mosaic --verify
 
 # ERA5 temperature for the Netherlands and all twelve provinces
 uv run --python 3.11 --script examples/earth/run.py --case netherlands --hours 3 --verify

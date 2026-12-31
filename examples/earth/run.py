@@ -14,6 +14,7 @@ from datetime import datetime
 import hashlib
 import json
 from pathlib import Path
+from statistics import median
 import subprocess
 import sys
 import tempfile
@@ -22,6 +23,7 @@ from time import perf_counter
 import numpy as np
 import psycopg
 
+from mosaic import SEAM_ITEMS, mosaic
 from reference import verify_results
 from satellite import satellite
 from weather import weather
@@ -29,6 +31,7 @@ from zonal import summarize
 from zones import FIELDS, SMR, extent, load
 
 SCENES = {
+    "mosaic": {"s2": SEAM_ITEMS},
     "fields": {
         "s1": "S1A_IW_GRDH_1SDV_20240831T172528_20240831T172553_055460_06C3E8_rtc",
         "s2": "S2B_MSIL2A_20240812T104629_R051_T31UFU_20240812T134520",
@@ -99,7 +102,29 @@ def products(conn, args, zones):
             yield from weather(conn, bounds, args.start, args.hours, args.verify)
         else:
             bbox = {"san-marino": SMR, "fields": FIELDS}.get(args.case, bounds)
-            yield satellite(p, args.items[p], bbox)
+            items = args.items[p]
+            if len(items) == 1:
+                yield satellite(p, items[0], bbox)
+            else:
+                yield mosaic(items, bbox)
+
+
+def measure(db, tmp, dest, grid, zones, args):
+    """Time fresh local writes and queries against one in-memory source grid."""
+
+    def once(path):
+        started = perf_counter()
+        result = summarize(db, path, grid, zones, args.tile_size)
+        times.append(perf_counter() - started)
+        return result
+
+    times = []
+    results = once(dest)
+    for _ in range(1, args.repeat):
+        with tempfile.TemporaryDirectory(dir=tmp) as directory:
+            if once(Path(directory)) != results:
+                raise AssertionError("Repeated Zarr + SQL summaries differ")
+    return results, times
 
 
 def run(args):
@@ -127,9 +152,8 @@ def run(args):
             ).fetchone()
             for i, grid in enumerate(products(db, args, zones)):
                 store = f"{i:02d}_{grid.name}"
-                started = perf_counter()
-                results = summarize(db, dest / store, grid, zones, args.tile_size)
-                elapsed = perf_counter() - started
+                results, times = measure(db, tmp, dest / store, grid, zones, args)
+                elapsed = median(times)
                 if args.verify:
                     verify_results(grid, zones, results)
                 report["layers"].append(
@@ -147,12 +171,15 @@ def run(args):
                         source=grid.source,
                         store=store if args.keep_zarr else None,
                         zarr_and_sql_seconds=round(elapsed, 3),
+                        zarr_and_sql_runs=[round(t, 3) for t in times],
                         regions=results,
                     )
                 )
                 print(
                     f"{grid.name} {grid.observed_at} {grid.values.shape} {len(zones)} zones, "
-                    f"Zarr + SQL {elapsed:.3f}s" + (" verified" if args.verify else ""),
+                    f"Zarr + SQL {elapsed:.3f}s"
+                    + (f" median of {len(times)}" if len(times) > 1 else "")
+                    + (" verified" if args.verify else ""),
                     file=sys.stderr,
                     flush=True,
                 )
@@ -163,7 +190,7 @@ def arguments():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--case",
-        choices=["netherlands", "san-marino", "fields", "custom"],
+        choices=["netherlands", "san-marino", "fields", "mosaic", "custom"],
         default="netherlands",
     )
     parser.add_argument("--products", nargs="+", choices=["s1", "s2", "weather"])
@@ -177,7 +204,11 @@ def arguments():
         help="Number of complete parcels for --case fields",
     )
     parser.add_argument("--s1-item", help="Planetary Computer sentinel-1-rtc item ID")
-    parser.add_argument("--s2-item", help="Planetary Computer sentinel-2-l2a item ID")
+    parser.add_argument(
+        "--s2-item",
+        action="append",
+        help="Planetary Computer sentinel-2-l2a ID. Repeat in priority order for a mosaic.",
+    )
     parser.add_argument(
         "--start",
         type=datetime.fromisoformat,
@@ -186,6 +217,12 @@ def arguments():
     )
     parser.add_argument("--hours", type=int, default=1)
     parser.add_argument("--tile-size", type=int, default=1024)
+    parser.add_argument(
+        "--repeat",
+        type=int,
+        default=1,
+        help="Repeat local Zarr writes and SQL 1–20 times per input and report the median",
+    )
     parser.add_argument(
         "--keep-zarr", type=Path, help="Keep the generated stores under a new directory"
     )
@@ -202,15 +239,23 @@ def arguments():
     args = parser.parse_args()
     if not 64 <= args.tile_size <= 3072:
         parser.error("Tile size must be between 64 and 3072")
+    if not 1 <= args.repeat <= 20:
+        parser.error("Repeat count must be between 1 and 20")
     if args.case == "custom" and not args.geojson:
         parser.error("--case custom requires --geojson")
-    args.items = {
-        p: getattr(args, p + "_item") or SCENES.get(args.case, {}).get(p)
-        for p in ("s1", "s2")
-    }
-    args.products = args.products or (
-        ["s1", "s2"] if args.case in SCENES else ["weather"]
-    )
+    if args.case == "mosaic" and not args.geojson:
+        args.geojson = Path(__file__).with_name("seam.geojson")
+    presets = SCENES.get(args.case, {})
+    args.items = {}
+    for p in ("s1", "s2"):
+        ids = getattr(args, p + "_item") or presets.get(p, ())
+        args.items[p] = (ids,) if isinstance(ids, str) else tuple(ids)
+    optical = args.items["s2"]
+    if args.case == "mosaic" and len(optical) < 2:
+        parser.error("For --case mosaic, omit --s2-item or supply at least two items")
+    if len(optical) > 8 or len(set(optical)) != len(optical):
+        parser.error("Use at most 8 distinct Sentinel-2 items")
+    args.products = args.products or (list(presets) if presets else ["weather"])
     if len(set(args.products)) != len(args.products):
         parser.error("Specify each product once")
     for p in args.products:

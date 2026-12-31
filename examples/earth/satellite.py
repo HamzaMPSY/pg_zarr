@@ -1,5 +1,8 @@
 """Read native, bounded Sentinel windows from Microsoft Planetary Computer."""
 
+from collections.abc import Callable
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
 import math
 import re
 from xml.etree import ElementTree
@@ -113,8 +116,30 @@ def _ndvi(urls, win, crs, transform, red, source):
     return np.divide(nir - red, denominator, out=np.full_like(red, np.nan), where=valid)
 
 
-def satellite(product, item_id, bbox) -> Grid:
-    """Return one scene's projected pixel envelope for a WGS84 west/south/east/north box."""
+@dataclass(frozen=True)
+class Scene:
+    """A window header and its deferred pixel read, valid inside open_scene."""
+
+    shape: tuple[int, int]
+    transform: Affine
+    epsg: int
+    observed_at: str
+    datatake: str | None
+    read: Callable[[], Grid]
+
+
+@contextmanager
+def _asset_errors(item_id):
+    try:
+        yield
+    except (requests.RequestException, rasterio.errors.RasterioError, OSError):
+        # Network exceptions can contain the signed blob URL.
+        raise RuntimeError(f"Failed to read Sentinel assets for {item_id}") from None
+
+
+@contextmanager
+def open_scene(product, item_id, bbox):
+    """Open the native grid before reading pixels so mosaic limits apply up front."""
     west, south, east, north = bbox
     if not (-180 <= west < east <= 180 and -90 <= south < north <= 90):
         raise ValueError("Invalid WGS84 bounds")
@@ -129,17 +154,26 @@ def satellite(product, item_id, bbox) -> Grid:
         raise ValueError("Unexpected STAC item")
     source = dict(collection=collection, item_id=item_id, stac=url, assets=list(keys))
     urls = _signed_assets(item, keys)
-    try:
-        with rasterio.Env(
-            GDAL_DISABLE_READDIR_ON_OPEN="EMPTY_DIR", GDAL_HTTP_TIMEOUT="30"
-        ):
-            with rasterio.open(urls[keys[0]]) as src:
-                win = _window(src, bbox)
-                transform = src.window_transform(win)
-                crs, origin = src.crs, src.transform
-                values = src.read(
-                    1, window=win, out_dtype="float32", masked=True
-                ).filled(np.nan)
+    with (
+        rasterio.Env(GDAL_DISABLE_READDIR_ON_OPEN="EMPTY_DIR", GDAL_HTTP_TIMEOUT="30"),
+        ExitStack() as files,
+    ):
+        with _asset_errors(item_id):
+            src = files.enter_context(rasterio.open(urls[keys[0]]))
+            win = _window(src, bbox)
+            transform = src.window_transform(win)
+            crs, origin = src.crs, src.transform
+            epsg = crs.to_epsg()
+            observed_at = item["properties"]["datetime"]
+            datatake = item["properties"].get("s2:datatake_id")
+
+        # An earlier tile can fail while later tiles are open. Attribute errors
+        # to the reader doing the I/O, independent of context exit order.
+        @_asset_errors(item_id)
+        def read():
+            values = src.read(1, window=win, out_dtype="float32", masked=True).filled(
+                np.nan
+            )
             if product == "s1":
                 name, units = "s1_vv", "gamma0 (linear power)"
                 source.update(mask="Exclude nodata (-32768) and nonfinite VV")
@@ -147,16 +181,20 @@ def satellite(product, item_id, bbox) -> Grid:
             else:
                 name, units = "s2_ndvi", "1"
                 values = _ndvi(urls, win, crs, origin, values, source)
-    except (requests.RequestException, rasterio.errors.RasterioError, OSError):
-        # Network exceptions can contain the signed blob URL.
-        raise RuntimeError(f"Failed to read Sentinel assets for {item_id}") from None
-    values[~np.isfinite(values)] = np.nan
-    return Grid(
-        name,
-        values,
-        transform,
-        crs.to_epsg(),
-        units,
-        item["properties"]["datetime"],
-        source,
-    )
+            values[~np.isfinite(values)] = np.nan
+            return Grid(name, values, transform, epsg, units, observed_at, source)
+
+        yield Scene(
+            (win.height, win.width),
+            transform,
+            epsg,
+            observed_at,
+            datatake,
+            read,
+        )
+
+
+def satellite(product, item_id, bbox) -> Grid:
+    """Return one scene's projected pixel envelope for a WGS84 west/south/east/north box."""
+    with open_scene(product, item_id, bbox) as scene:
+        return scene.read()

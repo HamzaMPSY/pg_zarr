@@ -5,6 +5,9 @@
 //! installed `postgis` extension, then invokes only schema-qualified functions
 //! with parameterized values.
 
+mod blocks;
+
+use blocks::Shape;
 use pgrx::{
     Spi,
     pg_sys::{PgTryBuilder, errcodes::PgSqlErrorCode},
@@ -58,7 +61,8 @@ const VERIFY_POSTGIS_MEMBERS_SQL: &str = r#"
          WHERE type.typname = 'box3d'
     ),
     owned_functions AS (
-        SELECT procedure.proname,
+        SELECT procedure.oid AS function_oid,
+               procedure.proname,
                procedure.pronargs,
                procedure.proargtypes,
                procedure.prorettype,
@@ -182,7 +186,29 @@ const VERIFY_POSTGIS_MEMBERS_SQL: &str = r#"
              WHERE proname = 'st_covers' AND pronargs = 2
                AND proargtypes[0] = geometry_oid AND proargtypes[1] = geometry_oid
                AND prorettype = 16
-       ) AS valid
+       ) AS valid,
+       -- Optional acceleration must neither bypass a denied point function
+       -- nor require a new grant from an existing user of the point path.
+       EXISTS (
+            SELECT 1 FROM owned_functions
+             WHERE proname = 'st_makeenvelope' AND pronargs = 5
+               AND proargtypes[0] = 701 AND proargtypes[1] = 701
+               AND proargtypes[2] = 701 AND proargtypes[3] = 701
+               AND proargtypes[4] = 23 AND prorettype = geometry_oid
+               AND pg_catalog.has_function_privilege(function_oid, 'EXECUTE')
+       )
+       AND EXISTS (
+            SELECT 1 FROM owned_functions
+             WHERE proname = 'st_disjoint' AND pronargs = 2
+               AND proargtypes[0] = geometry_oid AND proargtypes[1] = geometry_oid
+               AND prorettype = 16
+               AND pg_catalog.has_function_privilege(function_oid, 'EXECUTE')
+       )
+       AND NOT EXISTS (
+            SELECT 1 FROM owned_functions
+             WHERE proname IN ('st_makepoint', 'st_setsrid')
+               AND NOT pg_catalog.has_function_privilege(function_oid, 'EXECUTE')
+       ) AS bulk_coverage
 "#;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -208,6 +234,7 @@ pub(crate) struct GeometryEnvelope {
 #[derive(Debug, Clone)]
 pub(crate) struct PostgisCatalog {
     schema: String,
+    bulk_coverage: bool,
 }
 
 #[derive(Debug)]
@@ -262,16 +289,20 @@ impl PostgisCatalog {
             return Ok(None);
         };
 
-        let members_valid =
-            Spi::get_one_with_args::<bool>(VERIFY_POSTGIS_MEMBERS_SQL, &[extension_oid.into()])?
-                .unwrap_or(false);
-        if !members_valid {
+        let (members_valid, bulk_coverage) = Spi::get_two_with_args::<bool, bool>(
+            VERIFY_POSTGIS_MEMBERS_SQL,
+            &[extension_oid.into()],
+        )?;
+        if members_valid != Some(true) {
             return Err(ZarrFdwError::PostgisUnavailable(
                 "the installed extension does not own the required spatial types, spatial_ref_sys catalog, and geometry functions"
                     .to_string(),
             ));
         }
-        Ok(Some(Self { schema }))
+        Ok(Some(Self {
+            schema,
+            bulk_coverage: bulk_coverage == Some(true),
+        }))
     }
 
     pub(crate) fn require() -> ZarrFdwResult<Self> {
@@ -427,7 +458,8 @@ impl PostgisCatalog {
     }
 
     /// Test a bounded batch of target-CRS cell centers against one polygonal
-    /// EWKB geometry. One SPI query evaluates the whole batch in input order.
+    /// EWKB geometry. Large batches classify envelopes before testing the
+    /// remaining centers in one point query.
     #[allow(dead_code)]
     pub(crate) fn covers_ewkb_geometry_points(
         &self,
@@ -445,67 +477,60 @@ impl PostgisCatalog {
             ));
         }
         self.require_known_srid(array_path, target_epsg)?;
-        let candidate_json = serde_json::to_string(candidates).map_err(|_| {
-            ZarrFdwError::InvalidGeometry(
-                "could not encode polygon coverage candidates".to_string(),
-            )
-        })?;
-
-        let sql = polygon_coverage_sql(&self.schema);
-        let (description, coverage_json) = self.with_extension_search_path(|| {
-            PgTryBuilder::new(|| {
-                Spi::connect(|client| {
-                    let mut rows = client.select(
-                        &sql,
-                        Some(1),
-                        &[
-                            ewkb.to_vec().into(),
-                            target_epsg.into(),
-                            candidate_json.into(),
-                        ],
-                    )?;
-                    let row = rows.next().ok_or_else(|| {
-                        ZarrFdwError::InvalidGeometry(
-                            "PostGIS returned no coverage result for the supplied polygon"
-                                .to_string(),
-                        )
-                    })?;
-                    let description = PolygonDescription {
-                        source_srid: row
-                            .get_by_name::<i32, _>("source_srid")?
-                            .expect("ST_SRID result is not null"),
-                        source_srid_known: row
-                            .get_by_name::<bool, _>("source_srid_known")?
-                            .expect("source SRID catalog check is not null"),
-                        geometry_type: row
-                            .get_by_name::<String, _>("geometry_type")?
-                            .expect("ST_GeometryType result is not null"),
-                        dimensions: row
-                            .get_by_name::<i32, _>("dimensions")?
-                            .expect("ST_NDims result is not null"),
-                        empty: row
-                            .get_by_name::<bool, _>("is_empty")?
-                            .expect("ST_IsEmpty result is not null"),
-                        valid: row
-                            .get_by_name::<bool, _>("is_valid")?
-                            .expect("ST_IsValid result is not null"),
-                        transformed_srid: row.get_by_name::<i32, _>("transformed_srid")?,
-                    };
-                    let coverage_json = row
-                        .get_by_name::<String, _>("coverage_json")?
-                        .expect("coverage JSON result is not null");
-                    Ok::<_, ZarrFdwError>((description, coverage_json))
+        self.with_extension_search_path(|| {
+            blocks::mask(candidates, self.bulk_coverage, |shape, coordinates| {
+                let sql = polygon_coverage_sql(&self.schema, shape);
+                let (description, coverage) = PgTryBuilder::new(|| {
+                    Spi::connect(|client| {
+                        let mut rows = client.select(
+                            &sql,
+                            Some(1),
+                            &[ewkb.to_vec().into(), target_epsg.into(), coordinates.into()],
+                        )?;
+                        let row = rows.next().ok_or_else(|| {
+                            ZarrFdwError::InvalidGeometry(
+                                "PostGIS returned no coverage result for the supplied polygon"
+                                    .to_string(),
+                            )
+                        })?;
+                        let description = PolygonDescription {
+                            source_srid: row
+                                .get_by_name::<i32, _>("source_srid")?
+                                .expect("ST_SRID result is not null"),
+                            source_srid_known: row
+                                .get_by_name::<bool, _>("source_srid_known")?
+                                .expect("source SRID catalog check is not null"),
+                            geometry_type: row
+                                .get_by_name::<String, _>("geometry_type")?
+                                .expect("ST_GeometryType result is not null"),
+                            dimensions: row
+                                .get_by_name::<i32, _>("dimensions")?
+                                .expect("ST_NDims result is not null"),
+                            empty: row
+                                .get_by_name::<bool, _>("is_empty")?
+                                .expect("ST_IsEmpty result is not null"),
+                            valid: row
+                                .get_by_name::<bool, _>("is_valid")?
+                                .expect("ST_IsValid result is not null"),
+                            transformed_srid: row.get_by_name::<i32, _>("transformed_srid")?,
+                        };
+                        let coverage = row
+                            .get_by_name::<Vec<Option<bool>>, _>("coverage")?
+                            .expect("coverage array is not null");
+                        Ok::<_, ZarrFdwError>((description, coverage))
+                    })
                 })
+                .catch_when(PgSqlErrorCode::ERRCODE_INTERNAL_ERROR, |_| {
+                    Err(ZarrFdwError::InvalidGeometry(
+                        "PostGIS could not parse, transform, or mask the supplied polygon"
+                            .to_string(),
+                    ))
+                })
+                .execute()?;
+                validate_polygon_description(&description, array_path, target_epsg)?;
+                Ok(coverage)
             })
-            .catch_when(PgSqlErrorCode::ERRCODE_INTERNAL_ERROR, |_| {
-                Err(ZarrFdwError::InvalidGeometry(
-                    "PostGIS could not parse, transform, or mask the supplied polygon".to_string(),
-                ))
-            })
-            .execute()
-        })?;
-        validate_polygon_description(&description, array_path, target_epsg)?;
-        parse_coverage_json(&coverage_json, candidates.len())
+        })
     }
 
     fn with_extension_search_path<T>(
@@ -618,51 +643,58 @@ fn polygon_envelope_sql(schema: &str) -> String {
     )
 }
 
-fn polygon_coverage_sql(schema: &str) -> String {
-    let schema_identifier = quote_identifier(schema);
+fn polygon_coverage_sql(schema: &str, shape: Shape) -> String {
     let transform = polygon_transform_ctes(schema);
+    let schema = quote_identifier(schema);
+    // Bind packed float8 coordinates directly. Empty or flat bins never
+    // construct a polygon. A transform can invalidate an otherwise valid
+    // polygon, in which case only the original point predicate is used.
+    let classify = match shape {
+        Shape::Point => format!(
+            r#"
+            SELECT {schema}.ST_Covers(
+                       transformed.geometry,
+                       {schema}.ST_SetSRID(
+                           {schema}.ST_MakePoint($3[i], $3[i OPERATOR(pg_catalog.+) 1]),
+                           $2
+                       )
+                   )
+              FROM pg_catalog.generate_series(1, pg_catalog.cardinality($3), 2) AS indices(i)
+             ORDER BY i
+            "#
+        ),
+        Shape::Envelope => format!(
+            r#"
+            WITH boxes AS MATERIALIZED (
+                SELECT i,
+                       CASE WHEN $3[i] OPERATOR(pg_catalog.<) $3[i OPERATOR(pg_catalog.+) 2]
+                              AND $3[i OPERATOR(pg_catalog.+) 1] OPERATOR(pg_catalog.<) $3[i OPERATOR(pg_catalog.+) 3]
+                            THEN {schema}.ST_MakeEnvelope(
+                                $3[i], $3[i OPERATOR(pg_catalog.+) 1],
+                                $3[i OPERATOR(pg_catalog.+) 2], $3[i OPERATOR(pg_catalog.+) 3], $2)
+                       END AS bounds
+                  FROM pg_catalog.generate_series(1, pg_catalog.cardinality($3), 4) AS indices(i)
+            ),
+            target AS MATERIALIZED (
+                SELECT CASE WHEN {schema}.ST_IsValid(transformed.geometry)
+                            THEN transformed.geometry END AS geom
+            )
+            SELECT CASE
+                     WHEN bounds IS NULL OR geom IS NULL THEN NULL
+                     WHEN {schema}.ST_Covers(geom, bounds) THEN true
+                     WHEN {schema}.ST_Disjoint(geom, bounds) THEN false
+                   END
+              FROM boxes CROSS JOIN target
+             ORDER BY i
+            "#
+        ),
+    };
     format!(
         r#"
-        {transform},
-        candidate_points AS (
-            SELECT candidate.ordinality,
-                   pg_catalog.jsonb_extract_path_text(candidate.value, '0')::pg_catalog.float8 AS x,
-                   pg_catalog.jsonb_extract_path_text(candidate.value, '1')::pg_catalog.float8 AS y
-              FROM pg_catalog.jsonb_array_elements($3::pg_catalog.jsonb)
-                   WITH ORDINALITY AS candidate(value, ordinality)
-        ),
-        coverage AS (
-            SELECT candidate.ordinality,
-                   CASE WHEN transformed.geometry IS NOT NULL THEN
-                       {schema_identifier}.ST_Covers(
-                           transformed.geometry,
-                           {schema_identifier}.ST_SetSRID(
-                               {schema_identifier}.ST_MakePoint(candidate.x, candidate.y),
-                               $2
-                           )
-                       )
-                   END AS is_covered
-              FROM transformed
-              CROSS JOIN candidate_points AS candidate
-        )
-        SELECT transformed.source_srid,
-               transformed.source_srid_known,
-               transformed.geometry_type,
-               transformed.dimensions,
-               transformed.is_empty,
-               transformed.is_valid,
-               CASE WHEN transformed.geometry IS NOT NULL
-                    THEN {schema_identifier}.ST_SRID(transformed.geometry)
-               END AS transformed_srid,
-               COALESCE(
-                   (
-                       SELECT pg_catalog.jsonb_agg(
-                                  coverage.is_covered ORDER BY coverage.ordinality
-                              )
-                         FROM coverage
-                   ),
-                   '[]'::pg_catalog.jsonb
-               )::pg_catalog.text AS coverage_json
+        {transform}
+        SELECT source_srid, source_srid_known, geometry_type, dimensions, is_empty, is_valid,
+               {schema}.ST_SRID(geometry) AS transformed_srid,
+               ARRAY({classify}) AS coverage
           FROM transformed
         "#
     )
@@ -878,21 +910,6 @@ fn validate_envelope_description(
     })
 }
 
-fn parse_coverage_json(value: &str, expected_len: usize) -> ZarrFdwResult<Vec<bool>> {
-    let coverage = serde_json::from_str::<Vec<bool>>(value).map_err(|_| {
-        ZarrFdwError::InvalidGeometry(
-            "PostGIS returned malformed polygon coverage results".to_string(),
-        )
-    })?;
-    if coverage.len() != expected_len {
-        return Err(ZarrFdwError::InvalidGeometry(format!(
-            "PostGIS returned {} polygon coverage results for {expected_len} candidates",
-            coverage.len()
-        )));
-    }
-    Ok(coverage)
-}
-
 fn invalid_crs(array: &str, message: impl Into<String>) -> ZarrFdwError {
     ZarrFdwError::InvalidCrs {
         array: array.to_string(),
@@ -1034,20 +1051,13 @@ mod unit_tests {
     }
 
     #[test]
-    fn bounds_and_validates_coverage_candidates_and_results() {
+    fn bounds_and_validates_coverage_candidates() {
         assert!(validate_coverage_candidates(&[]).is_ok());
         assert!(validate_coverage_candidates(&[(1.0, 2.0)]).is_ok());
         assert!(validate_coverage_candidates(&[(f64::INFINITY, 2.0)]).is_err());
         assert!(
             validate_coverage_candidates(&vec![(0.0, 0.0); MAX_COVERAGE_CANDIDATES + 1]).is_err()
         );
-
-        assert_eq!(
-            parse_coverage_json("[true,false,true]", 3).unwrap(),
-            vec![true, false, true]
-        );
-        assert!(parse_coverage_json("[true]", 2).is_err());
-        assert!(parse_coverage_json("[true,null]", 2).is_err());
     }
 }
 
@@ -1069,6 +1079,50 @@ mod tests {
     }
 
     #[pg_test]
+    fn zarr_postgis_bulk_mask_keeps_holes_edges_and_degenerate_rows() {
+        Spi::run("CREATE SCHEMA zarr_gis; CREATE EXTENSION postgis WITH SCHEMA zarr_gis").unwrap();
+        let ewkb = Spi::get_one::<Vec<u8>>(
+            "SELECT zarr_gis.ST_AsEWKB(zarr_gis.ST_GeomFromText(
+                 'POLYGON((8 0,55 0,55 63,8 63,8 0),(19 19,19 22,22 22,22 19,19 19))',3857))",
+        )
+        .unwrap()
+        .unwrap();
+        let catalog = PostgisCatalog::require().unwrap();
+        assert!(catalog.bulk_coverage);
+        // Hole wholly within a covered bin. Its four corners cannot detect it.
+        let grid = (0..64)
+            .rev()
+            .flat_map(|y| (0..64).map(move |x| (f64::from(x), f64::from(y))))
+            .collect::<Vec<_>>();
+        let flat = (0..2048)
+            .map(|x| (f64::from(x % 64), 20.))
+            .collect::<Vec<_>>();
+        for points in [grid, flat] {
+            let expected = points
+                .iter()
+                .map(|&(x, y)| {
+                    (8.0..=55.0).contains(&x) && !(x > 19.0 && x < 22.0 && y > 19.0 && y < 22.0)
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                catalog
+                    .covers_ewkb_geometry_points(&ewkb, "test", 3857, &points)
+                    .unwrap(),
+                expected
+            );
+        }
+        Spi::run(
+            "CREATE ROLE zarr_mask_reader;
+             GRANT USAGE ON SCHEMA zarr_gis TO zarr_mask_reader;
+             REVOKE EXECUTE ON FUNCTION zarr_gis.ST_MakePoint(float8, float8) FROM PUBLIC;
+             SET LOCAL ROLE zarr_mask_reader;",
+        )
+        .unwrap();
+        assert!(!PostgisCatalog::require().unwrap().bulk_coverage);
+        Spi::run("RESET ROLE").unwrap();
+    }
+
+    #[pg_test]
     fn polygon_sql_is_qualified_parameterized_and_batched() {
         let envelope_sql = polygon_envelope_sql("post\"gis");
         assert!(envelope_sql.contains("\"post\"\"gis\".ST_IsValid(geometry)"));
@@ -1076,15 +1130,23 @@ mod tests {
         assert!(envelope_sql.contains("\"post\"\"gis\".ST_XMin(bounds)"));
         assert!(envelope_sql.contains("ST_Transform(geometry, $2)"));
 
-        let coverage_sql = polygon_coverage_sql("post\"gis");
-        assert!(coverage_sql.contains("jsonb_array_elements($3::pg_catalog.jsonb)"));
+        let coverage_sql = polygon_coverage_sql("post\"gis", Shape::Point);
+        assert!(coverage_sql.contains("pg_catalog.cardinality($3)"));
         assert!(coverage_sql.contains("\"post\"\"gis\".ST_Covers("));
         assert!(coverage_sql.contains("\"post\"\"gis\".ST_MakePoint("));
-        assert!(coverage_sql.contains("ORDER BY coverage.ordinality"));
+        assert!(coverage_sql.contains("ORDER BY i"));
         assert!(!coverage_sql.contains("4326"));
         assert!(!coverage_sql.contains("3857"));
 
+        let boxes = polygon_coverage_sql("post\"gis", Shape::Envelope);
+        for function in ["ST_MakeEnvelope", "ST_IsValid", "ST_Disjoint", "ST_Covers"] {
+            assert!(boxes.contains(&format!("\"post\"\"gis\".{function}(")));
+        }
+        assert!(boxes.contains("pg_catalog.cardinality($3)"));
+        assert!(VERIFY_POSTGIS_MEMBERS_SQL.contains("pg_catalog.has_function_privilege"));
         for function in [
+            "st_makeenvelope",
+            "st_disjoint",
             "st_isvalid",
             "box3d",
             "st_xmin",

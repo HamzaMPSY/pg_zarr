@@ -5,7 +5,6 @@ mod plan;
 
 use pgrx::pg_sys::panic::{ErrorReport, ErrorReportable};
 use pgrx::prelude::*;
-use supabase_wrappers::prelude::{ForeignDataWrapper, Row};
 
 use crate::zarr::spatial::grid::{
     CoordinateEnvelope, HorizontalAxes, axis_order, center_bounds_with_order,
@@ -15,8 +14,7 @@ use crate::zarr::zarr_fdw::ZarrFdw;
 use crate::zarr::{ZarrFdwError, ZarrFdwResult};
 
 use super::{
-    SPATIAL_INTERRUPT_POLL_CELLS, ZonalAccumulator, ZonalStatsRow, row_value, visit_covered_batch,
-    with_zonal_scan,
+    ZonalAccumulator, ZonalStatsRow, numeric_cell_to_f64, visit_covered_batch, with_zonal_scan,
 };
 use plan::Schedule;
 
@@ -99,7 +97,7 @@ fn reduce_batch(
     postgis: &PostgisCatalog,
     regions: &[&[u8]],
 ) -> ZarrFdwResult<Vec<ZonalStatsRow>> {
-    let value_column = fdw.spatial_value_column()?.to_string();
+    fdw.spatial_value_column()?;
     let srid = fdw.resolved_spatial_crs()?.epsg;
     let axes = fdw.spatial_horizontal_axes()?;
     let selected =
@@ -131,7 +129,6 @@ fn reduce_batch(
         .iter()
         .map(|_| ZonalAccumulator::default())
         .collect();
-    let mut row = Row::new();
     let mut block = Vec::new();
     let mut candidates = Vec::new();
     for (window, members) in schedule.chunks() {
@@ -142,18 +139,10 @@ fn reduce_batch(
             // The FDW emits the selected rectangle in C order. Clip a bounded
             // block for each overlapping region, preserving that order.
             block.clear();
-            while block.len() < MAX_COVERAGE_CANDIDATES
-                && <ZarrFdw as ForeignDataWrapper<ZarrFdwError>>::iter_scan(fdw, &mut row)?
-                    .is_some()
-            {
-                if block.len().is_multiple_of(SPATIAL_INTERRUPT_POLL_CELLS) {
-                    fdw.spatial_check_for_interrupt()?;
-                }
-                block.push((
-                    fdw.spatial_last_emitted_cell(axes)?,
-                    row_value(&row, &value_column)?,
-                ));
-            }
+            fdw.read_spatial_batch_block(MAX_COVERAGE_CANDIDATES, |cell, value| {
+                block.push((cell, value.as_ref().map(numeric_cell_to_f64).transpose()?));
+                Ok(())
+            })?;
             if block.is_empty() {
                 break;
             }

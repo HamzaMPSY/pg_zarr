@@ -1549,6 +1549,72 @@ impl ZarrFdw {
         self.restrict_to_axis_bounds(axis_bounds)
     }
 
+    /// Consume a bounded part of a prepared batch window in native C order.
+    /// apply_spatial_dimension_selectors has fixed each auxiliary axis to one
+    /// index and rejected selectors on X/Y. Every run on the faster horizontal
+    /// axis therefore has a single selector result.
+    pub(super) fn read_spatial_batch_block(
+        &mut self,
+        limit: usize,
+        mut visit: impl FnMut(HorizontalCell, Option<Cell>) -> ZarrFdwResult<()>,
+    ) -> ZarrFdwResult<()> {
+        let dtype = self.dtype.expect("dtype set in begin_scan");
+        let mut remaining = limit;
+        while remaining > 0 && self.ensure_selected_cell_ready()? {
+            self.process_pending_interrupt()?;
+            let started = Instant::now();
+            let (axes, xs, ys) = self.spatial_horizontal_coordinates()?;
+            if remaining == limit {
+                // Preserve projection errors (e.g. out-of-range timestamps)
+                // for the fixed coordinates without rebuilding each FDW row.
+                for (axis, name) in self.axes.iter().enumerate() {
+                    if axis != axes.x
+                        && axis != axes.y
+                        && self.tgt_cols.iter().any(|col| &col.name == name)
+                    {
+                        self.coordinate_cell_at_cursor(axis)?;
+                    }
+                }
+            }
+            let fast = axes.x.max(axes.y);
+            let n = (self.sub_hi[fast] - self.sub_idx[fast] + 1)
+                .min(SELECTOR_INTERRUPT_POLL_CELLS)
+                .min(remaining);
+            let x0 = self.global_index_at_cursor(axes.x)?;
+            let y0 = self.global_index_at_cursor(axes.y)?;
+            let dx = usize::from(axes.x == fast);
+            let dy = usize::from(axes.y == fast);
+            if xs.len().saturating_sub(x0) <= (n - 1) * dx
+                || ys.len().saturating_sub(y0) <= (n - 1) * dy
+            {
+                return Err(ZarrFdwError::InvalidMetadata(
+                    "batch run exceeds horizontal coordinate length".to_string(),
+                ));
+            }
+            let values = self.value_run_at_cursor(dtype.itemsize(), fast, n)?;
+            for (i, raw) in values.enumerate() {
+                let x_index = x0 + i * dx;
+                let y_index = y0 + i * dy;
+                visit(
+                    HorizontalCell {
+                        x_index,
+                        y_index,
+                        x: xs[x_index],
+                        y: ys[y_index],
+                        distance: 0.0,
+                    },
+                    self.decode_value(dtype, raw)?,
+                )?;
+            }
+            self.metrics.record_decoding_time(started.elapsed());
+            self.metrics.record_cells(n, None);
+            self.sub_idx[fast] += n - 1;
+            self.advance_cursor();
+            remaining -= n;
+        }
+        Ok(())
+    }
+
     /// Narrow an initialized scan to optional inclusive bounds for every
     /// native array axis. `None` preserves the complete extent of that axis.
     pub(super) fn restrict_to_axis_bounds(
@@ -1625,6 +1691,32 @@ impl ZarrFdw {
         self.last_emitted_indices = None;
         self.pending = false;
         Ok(())
+    }
+
+    /// Raw values along one selected axis in the loaded C-order chunk.
+    /// Trailing axes can be fixed by selectors, so adjacent samples may be
+    /// separated by a physical stride. The final axis has unit stride.
+    fn value_run_at_cursor(
+        &self,
+        width: usize,
+        axis: usize,
+        n: usize,
+    ) -> ZarrFdwResult<impl Iterator<Item = &[u8]>> {
+        let offset = checked_flat_offset(&self.sub_idx, &self.chunk_shape)?;
+        // checked_flat_offset checked the full shape product. Stay within
+        // that shape and check both ends against the actual decoded bytes.
+        if n == 0 || n > self.chunk_shape[axis] - self.sub_idx[axis] {
+            return Err(ZarrFdwError::InvalidMetadata(
+                "value run exceeds decoded chunk".to_string(),
+            ));
+        }
+        let stride = self.chunk_shape[axis + 1..].iter().product::<usize>();
+        let last = offset + (n - 1) * stride;
+        let start = checked_chunk_byte_range(offset, width, self.chunk_bytes.len())?.start;
+        let end = checked_chunk_byte_range(last, width, self.chunk_bytes.len())?.end;
+        Ok(self.chunk_bytes[start..end]
+            .chunks(stride * width)
+            .map(move |sample| &sample[..width]))
     }
 
     fn value_cell_at_cursor(&self) -> ZarrFdwResult<Option<Cell>> {
@@ -2312,18 +2404,8 @@ impl ZarrFdw {
             } else {
                 let n =
                     (self.sub_hi[last] - self.sub_idx[last] + 1).min(SELECTOR_INTERRUPT_POLL_CELLS);
-                let offset = checked_flat_offset(&self.sub_idx, &self.chunk_shape)?;
-                let start = checked_chunk_byte_range(offset, width, self.chunk_bytes.len())?.start;
-                let bytes = self
-                    .chunk_bytes
-                    .get(start..start + n * width)
-                    .ok_or_else(|| {
-                        ZarrFdwError::InvalidMetadata(
-                            "aggregate run exceeds decoded chunk".to_string(),
-                        )
-                    })?;
                 values.clear();
-                for raw in bytes.chunks_exact(width) {
+                for raw in self.value_run_at_cursor(width, last, n)? {
                     values.push(self.decode_value(dtype, raw)?);
                 }
                 self.metrics.record_decoding_time(started.elapsed());

@@ -42,9 +42,30 @@ uv run --python 3.11 --script examples/earth/run.py \
   --start 2024-08-12T12:00:00Z --hours 2 --verify > regions.json
 ```
 
-For optical data use `--products s2 --s2-item ITEM_ID`. To request all sources, use `--products s1 s2 weather` with both item IDs. Choose items covering your area from the [Planetary Computer catalog](https://planetarycomputer.microsoft.com/explore). The [presets](../examples/earth/run.py) include working IDs. With `--case custom` the combined feature envelope determines the satellite window. Adding `--geojson` to a built-in satellite preset appends regions but keeps the preset window. Split distant groups into separate runs. The script reads one scene per sensor and does no mosaicking.
+For optical data use `--products s2 --s2-item ITEM_ID`. To request all sources, use `--products s1 s2 weather` with both item IDs. Choose items covering your area from the [Planetary Computer catalog](https://planetarycomputer.microsoft.com/explore). The [presets](../examples/earth/run.py) include working IDs. With `--case custom` the combined feature envelope determines the satellite window. Adding `--geojson` to a built-in satellite preset appends regions but keeps the preset window. Split distant groups into separate runs. Use one radar scene per run. For optical mosaics, supply multiple item IDs as shown below.
 
 The geometries stay on the machine. Which remote objects and byte ranges are fetched may reveal the area of interest. Use `--keep-zarr NEW_DIRECTORY` to retain the temporary v2 grids. Each report layer then supplies its store directory. Inside a store, e.g. `r0_c0/value` is the first tile's value array with sibling `x` and `y` coordinates. Use [the table definition](../examples/earth/zonal.py) to read a retained tile. An interrupted run may leave an incomplete retained directory. Use a fresh directory on retry.
+
+### Calculate NDVI across a tile boundary
+
+The [seam example](../examples/earth/seam.geojson) has four polygons near Amsterdam. One crosses both tiles, one lies inside their overlap and the others lie on opposite sides. The first command uses the pinned pair. The second runs the same case with explicit item IDs, so you can substitute your own areas and tiles.
+
+```sh
+uv run --python 3.11 --script examples/earth/run.py \
+  --case mosaic --verify > mosaic.json
+
+uv run --python 3.11 --script examples/earth/run.py \
+  --case custom --geojson examples/earth/seam.geojson --products s2 \
+  --s2-item S2B_MSIL2A_20240812T104629_R051_T31UEU_20240812T134520 \
+  --s2-item S2B_MSIL2A_20240812T104629_R051_T31UFU_20240812T134520 \
+  --verify > explicit.json
+```
+
+**Order matters.** At each center the first finite NDVI wins after each scene's calibration and mask. Later scenes can fill a masked pixel. If every sample there is invalid the center contributes to `count` only. Each center occurs once in the mosaic. The report records the scene order, offsets, valid pixels and contributed pixels under `source.scenes`. The field `source.overlap_pixels` counts positions covered by two or more windows before masking.
+
+Use 2–8 distinct Sentinel-2 L2A items from one datatake and timestamp. With `--case mosaic`, omit `--s2-item` to use the pinned pair or supply the complete replacement list. Adding `--geojson FILE` replaces the four example polygons.
+
+Each scene must intersect the requested envelope. All inputs must share a UTM CRS and north-up 10 m grid, with whole-pixel offsets. The joined rectangle must have no gaps. The combined input windows and output grid are each limited to 25 million pixels. The adapter checks the layout before reading pixel arrays. It reads one scene at a time and holds the combined result in memory. Areas extending outside the mosaic can still have partial coverage.
 
 ## Interpret the measurements
 
@@ -58,13 +79,36 @@ The satellite data are derived from modified Copernicus Sentinel data (2024). ER
 
 ## How the query scales
 
+The batch reducer decodes runs directly from each chunk. For large sets of centers, PostGIS checks the bounding rectangles of up to 64 groups. A rectangle that is entirely covered or disjoint settles every center in that group. The query checks individual centers in mixed or degenerate groups, including groups touching holes. Small sets use the point test directly.
+
 Each native raster window is partitioned by disjoint pixel indexes, preserving the original center coordinates across tile edges. The adapter writes up to 256 × 256 pixels per Zarr chunk. Each tile uses the existing [batch function](usage.md#calculate-statistics-for-many-polygons) with CF decoding. `ST_Covers` includes boundary centers. All reductions are unweighted by surface area. For a regional average, the runner divides the sum of valid pixel values across tiles by the sum of their valid counts.
 
 `count` includes masked centers, `valid_count` excludes them. With zero valid values the sum, mean and extrema are null. A field can contain no center. `coverage` describes the polygon relative to the rectangular grid footprint (`full`, `partial` or `outside`). It is independent of cloud, radar or other masks. A partial result only describes the part inside that window.
 
 The satellite adapter bounds each native window at 25 million pixels. Source windows and masks must fit in client memory. Tiling bounds SQL work and does not make the source read unlimited. Choose `--tile-size` between 64 and 3072, default 1024. The script limits each grid to 4,096 tiles and splits batches by candidate cells, region count, EWKB size and possible chunk memberships. The extension's 10-million-cell limit remains in effect per batch.
 
+### Repeat a local benchmark
+
+Add `--repeat 3` to the custom Sentinel-1 command above. The runner downloads one input grid, writes a fresh Zarr store for each repetition and checks that every region summary is identical. It reports the individual times in `zarr_and_sql_runs` and their median in `zarr_and_sql_seconds`. Use 1–20 repetitions. Only the first store is retained with `--keep-zarr`. Use `--verify` to additionally compare the summaries to the unsplit grid.
+
 ## Measured examples
+
+### Same input, three runs per build
+
+On PostgreSQL 14.13 and PostGIS 3.5.3 (ARM64 macOS, unoptimized development builds), the custom Sentinel-1 case used the same 3,368 × 3,927 float32 grid, polygons and 2,048-pixel tiles for every run. Timings include writing the local stores, projection, SQL and merging. They exclude downloads, database startup and independent verification.
+
+| Build | Local Zarr + SQL runs | Median |
+| --- | --- | ---: |
+| Previous build at `c787131` | 36.770, 38.144, 36.711 s | 36.770 s |
+| Direct decoding and block coverage | 5.067, 5.309, 5.582 s | 5.309 s |
+
+The median speedup was **6.9×** for this workload. The polygon with a hole covered 12,106,038 centers with mean VV 0.16621549486. The multipart area covered 379 centers. All output statistics matched exactly across builds. The little-endian float32 input SHA-256 was `7ed42f98a2c17458272236591bb5e0a1d885c596708138868ca868b4a775dd21`. To compare versions, use the current runner with each extension installed in turn and confirm matching input hashes. The number of mixed blocks depends on the polygon and grid. Small or intricate polygons can require point checks for most centers.
+
+The two-tile Sentinel-2 example took **0.472 s** median for the same local stages (0.510, 0.468 and 0.472 s). The 362 × 1,808 output grid has 354,036 positions shared by both tiles. The west tile supplied 496,524 valid values and the east tile supplied 154,079, including 368 masked in the western overlap. The crossing polygon contained 580,708 centers and 577,508 valid samples with mean NDVI −0.09367837. Changing priority can change that mean.
+
+The same build also processed 1,000 Dutch fields in 1.355 s for VV and 1.433 s for NDVI. Each product had 973 fields with valid centers. Three Netherlands ERA5 layers took 0.199–0.266 s per hour for the country and its twelve provinces. These are single runs of the local stages. The global ERA5 retrieval and direct source checks are outside the timer.
+
+### Earlier single-run measurements
 
 Local PostgreSQL 14.13, PostGIS 3.5.3, ARM64 macOS, development build. `--verify` independently tested every region against the unsplit grid using Shapely and NumPy. For ERA5 it also compared the returned samples with an independent Blosc decode of the global source chunk. These are single runs with variable machine load. Timings include local tile writing, projection, PostgreSQL scans and result merging. They exclude remote downloads, database startup and independent checks.
 
