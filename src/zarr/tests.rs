@@ -1044,6 +1044,7 @@ mod tests {
                 .collect::<Vec<_>>();
             let has = |text: &str| plan.iter().any(|line| line.contains(text));
             assert!(has("Zarr Storage Backend: local"), "plan: {plan:?}");
+            assert!(has("Zarr Metadata GET Calls: 18"), "plan: {plan:?}");
             assert!(has("Zarr Max Concurrent Reads: 1"), "plan: {plan:?}");
             assert!(has("Zarr Chunks Selected: 4"), "plan: {plan:?}");
             assert!(has("Zarr Chunks Requested: 4"), "plan: {plan:?}");
@@ -1052,6 +1053,246 @@ mod tests {
             assert!(has("Zarr Data GET Calls: 4"), "plan: {plan:?}");
             assert!(has("Zarr Data Encoded Bytes: 288 bytes"), "plan: {plan:?}");
         });
+    }
+
+    #[pg_test]
+    fn zarr_spatial_srid_option_cannot_override_native_metadata() {
+        install_postgis_in_test_schema();
+        create_local_e2e_wrapper();
+        create_local_e2e_server("srid_store", "e2e.zarr");
+        create_local_time_y_x_table("srid_cube", "srid_store", "nested/raw", true);
+        for bad in ["0", "-1", "EPSG:4326", "1.0", "2147483648"] {
+            let err = capture_query_error(&format!(
+                "ALTER FOREIGN TABLE srid_cube OPTIONS (ADD spatial_srid '{bad}')"
+            ));
+            assert!(err.contains("spatial_srid"), "{err}");
+        }
+        Spi::run("ALTER FOREIGN TABLE srid_cube OPTIONS (ADD spatial_srid '4326')").unwrap();
+        let query = r#"SELECT srid FROM zarr_zonal_stats_batch(
+            'srid_cube', ARRAY[zarr_gis.ST_AsEWKB(zarr_gis.ST_MakeEnvelope(110,20,130,40,3857))],
+            '{"time":{"index":1}}')"#;
+        let err = capture_query_error(query);
+        assert!(err.contains("conflicting EPSG identifiers"), "{err}");
+        Spi::run("ALTER FOREIGN TABLE srid_cube OPTIONS (SET spatial_srid '3857')").unwrap();
+        assert_eq!(Spi::get_one::<i32>(query).unwrap(), Some(3857));
+    }
+
+    #[pg_test]
+    fn zarr_local_batch_matches_individual_zones_with_duplicates_holes_and_fill() {
+        install_postgis_in_test_schema();
+        create_local_e2e_wrapper();
+        create_local_e2e_server("batch_store", "e2e.zarr");
+        create_local_time_y_x_table("batch_cube", "batch_store", "nested/raw", true);
+        Spi::run(r#"ALTER FOREIGN TABLE batch_cube OPTIONS (ADD dimension_selectors '{"time":{"index":1}}');
+            CREATE TEMP TABLE zones AS
+            SELECT id, zarr_gis.ST_AsEWKB(geom) AS region FROM (VALUES
+              (1, zarr_gis.ST_MakeEnvelope(110,20,130,40,3857)),
+              (2, zarr_gis.ST_MakeEnvelope(999,999,1000,1000,3857)),
+              (3, zarr_gis.ST_MakeEnvelope(110,20,130,40,3857)),
+              (4, zarr_gis.ST_MakeEnvelope(140,40,150,50,3857)),
+              (5, zarr_gis.ST_GeomFromText(
+                'POLYGON((100 10,150 10,150 50,100 50,100 10),(115 25,115 35,125 35,125 25,115 25))',3857))
+            ) q(id,geom)"#).unwrap();
+        let matches = Spi::get_one::<bool>(
+            r#"
+            WITH batch AS (
+              SELECT * FROM zarr_zonal_stats_batch('batch_cube',
+                (SELECT array_agg(region ORDER BY id) FROM zones))
+            ), individual AS (
+              SELECT z.id, s.* FROM zones z
+              CROSS JOIN LATERAL zarr_zonal_stats('batch_cube', z.region, '{}') s
+            )
+            SELECT count(*) = 5 AND bool_and(
+              b.region_index IS NOT NULL AND i.id IS NOT NULL AND
+              ROW(b.count,b.valid_count,b.min,b.max,b.sum,b.avg,b.srid)
+                IS NOT DISTINCT FROM ROW(i.count,i.valid_count,i.min,i.max,i.sum,i.avg,i.srid))
+            FROM batch b FULL JOIN individual i ON i.id = b.region_index"#,
+        )
+        .unwrap();
+        assert_eq!(matches, Some(true));
+        assert_eq!(
+            Spi::get_one::<i64>(
+                "SELECT count(*) FROM zarr_zonal_stats_batch('batch_cube', ARRAY[]::bytea[])"
+            )
+            .unwrap(),
+            Some(0)
+        );
+        assert_eq!(
+            Spi::get_one::<bool>(
+                r#"SELECT count(*) = 5 AND bool_and(s.count = 0 AND s.avg IS NULL)
+            FROM zarr_zonal_stats_batch('batch_cube', (SELECT array_agg(region) FROM zones),
+                '{"time":{"index":0}}') s"#
+            )
+            .unwrap(),
+            Some(true)
+        );
+        for (input, message) in [
+            ("ARRAY[''::bytea, NULL]", "entry 2 is null"),
+            ("array_fill(''::bytea, ARRAY[4097])", "4096-region"),
+            (
+                "ARRAY[zarr_gis.ST_AsEWKB(zarr_gis.ST_MakePoint(110,20))]",
+                "geometry",
+            ),
+        ] {
+            let error = capture_query_error(&format!(
+                "SELECT * FROM zarr_zonal_stats_batch('batch_cube', {input})"
+            ));
+            assert!(error.to_lowercase().contains(message), "{error}");
+        }
+    }
+
+    #[pg_test]
+    fn zarr_consolidated_requires_a_snapshot_and_rejects_incompatible_options() {
+        create_local_e2e_wrapper();
+        create_local_e2e_server("snapshot_store", "e2e.zarr");
+        create_local_time_y_x_table("snapshot_cube", "snapshot_store", "nested/raw", false);
+        let bad = capture_query_error(
+            "ALTER FOREIGN TABLE snapshot_cube OPTIONS (ADD consolidated_v2 'maybe')",
+        );
+        assert!(bad.contains("consolidated_v2"), "{bad}");
+        let ome = capture_query_error(
+            "CREATE FOREIGN TABLE snapshot_ome (x float8, y float8, value real)
+             SERVER snapshot_store OPTIONS (multiscale_group 'image', multiscale_index '0',
+             multiscale_level '0', consolidated_v2 'true')",
+        );
+        assert!(ome.contains("cannot be combined with OME"), "{ome}");
+        Spi::run("ALTER FOREIGN TABLE snapshot_cube OPTIONS (ADD consolidated_v2 'true')").unwrap();
+        let missing = capture_query_error("SELECT count(*) FROM snapshot_cube");
+        assert!(missing.contains("requires .zmetadata"), "{missing}");
+    }
+
+    #[pg_test]
+    fn zarr_http_batch_checks_privileges_and_reads_each_chunk_once_without_cache() {
+        install_postgis_in_test_schema();
+        create_http_e2e_wrapper();
+        create_http_e2e_server("batch_server", "batch_gets", "plain", "e2e.zarr");
+        Spi::run(
+            "ALTER SERVER batch_server OPTIONS (ADD compressed_cache_bytes '0');
+                  CREATE ROLE batch_reader;
+                  GRANT USAGE ON SCHEMA zarr_gis TO batch_reader",
+        )
+        .unwrap();
+        create_http_time_y_x_table("batch_http", "batch_server", "nested/raw", false);
+        let query = r#"SELECT * FROM zarr_zonal_stats_batch('batch_http',
+            ARRAY[zarr_gis.ST_AsEWKB(zarr_gis.ST_MakeEnvelope(100,10,110,20,3857)),
+                  zarr_gis.ST_AsEWKB(zarr_gis.ST_MakeEnvelope(140,40,150,50,3857)),
+                  zarr_gis.ST_AsEWKB(zarr_gis.ST_MakeEnvelope(110,20,120,30,3857))],
+            '{"time":{"index":1}}')"#;
+        let denied = capture_query_error_as_role("batch_reader", query);
+        assert!(denied.contains("not accessible"), "{denied}");
+        assert_eq!(http_case_stats("batch_gets")["object_gets"], 0);
+        Spi::run(
+            "GRANT USAGE ON FOREIGN SERVER batch_server TO batch_reader;
+                  GRANT SELECT ON batch_http TO batch_reader; SET ROLE batch_reader",
+        )
+        .unwrap();
+        let values = Spi::get_one::<Vec<f64>>(&format!(
+            "SELECT array_agg(avg ORDER BY region_index) FROM ({query}) s"
+        ))
+        .unwrap();
+        Spi::run("RESET ROLE").unwrap();
+        assert_eq!(values, Some(vec![105.5, -7.5, 116.5]));
+        let stats = http_case_stats("batch_gets");
+        let keys = stats["paths"].as_object().unwrap();
+        assert!(keys.values().all(|n| n == 1), "{stats}");
+        assert_eq!(keys["nested/raw/0.0.0"], 1);
+        assert_eq!(keys["nested/raw/0.1.1"], 1);
+        assert!(!keys.contains_key("nested/raw/0.1.0"));
+        assert!(!keys.contains_key("nested/raw/0.0.1"));
+    }
+
+    fn split_time_zonal_query(
+        case: &str,
+        mode: &str,
+        table_selector: Option<&str>,
+        call_selector: &str,
+        batch: bool,
+    ) -> String {
+        let server = format!("{case}_server");
+        create_http_e2e_server(&server, case, mode, "e2e.zarr");
+        create_http_time_y_x_table(case, &server, "nested/raw", false);
+        if let Some(selector) = table_selector {
+            Spi::run(&format!(
+                "ALTER FOREIGN TABLE {case} OPTIONS (ADD dimension_selectors '{selector}')"
+            ))
+            .unwrap();
+        }
+        let region = "zarr_gis.ST_AsEWKB(zarr_gis.ST_MakeEnvelope(110,20,130,40,3857))";
+        if batch {
+            format!(
+                "SELECT * FROM zarr_zonal_stats_batch('{case}', ARRAY[{region}], '{call_selector}')"
+            )
+        } else {
+            format!("SELECT * FROM zarr_zonal_stats('{case}', {region}, '{call_selector}')")
+        }
+    }
+
+    fn assert_time_chunk_gets(case: &str, full_vector: bool) {
+        let stats = http_case_stats(case);
+        let keys = stats["paths"].as_object().unwrap();
+        assert_eq!(keys["nested/time/1"], 1, "{stats}");
+        if full_vector {
+            assert_eq!(keys["nested/time/0"], 1, "{stats}");
+        } else {
+            assert!(!keys.contains_key("nested/time/0"), "{stats}");
+        }
+    }
+
+    #[pg_test]
+    fn zarr_http_zonal_time_index_and_value_selectors() {
+        install_postgis_in_test_schema();
+        create_http_e2e_wrapper();
+        let index = r#"{"time":{"index":1}}"#;
+        let value = r#"{"time":{"value":3600}}"#;
+        // The projected time column is a timestamptz. Only a pure index selection
+        // can avoid loading the other coordinate chunks.
+        for (case, table, call, batch, full_vector) in [
+            ("zt_batch", None, index, true, false),
+            ("zt_single", None, index, false, false),
+            ("zt_table", Some(index), "{}", true, false),
+            ("zt_value", None, value, true, true),
+            ("zt_mixed", Some(value), index, true, true),
+            ("zt_reverse", Some(index), value, false, true),
+        ] {
+            let query = split_time_zonal_query(case, "split_time", table, call, batch);
+            let matches = Spi::get_one::<bool>(&format!(
+                "SELECT s.count = 9 AND s.valid_count = 9 AND s.min = 111 AND s.max = 133
+                    AND s.sum = 1098 AND s.avg = 122 AND s.srid = 3857 FROM ({query}) s"
+            ))
+            .unwrap();
+            assert_eq!(matches, Some(true), "{case}");
+            assert_time_chunk_gets(case, full_vector);
+        }
+        let query = split_time_zonal_query(
+            "zt_conflict",
+            "split_time",
+            Some(r#"{"time":{"value":0}}"#),
+            index,
+            true,
+        );
+        assert_eq!(
+            Spi::get_one::<bool>(&format!(
+                "SELECT s.count = 0 AND s.valid_count = 0 AND s.avg IS NULL FROM ({query}) s"
+            ))
+            .unwrap(),
+            Some(true)
+        );
+        assert_time_chunk_gets("zt_conflict", true);
+    }
+
+    #[pg_test]
+    fn zarr_http_zonal_selected_time_validates_bytes_and_timestamp() {
+        install_postgis_in_test_schema();
+        create_http_e2e_wrapper();
+        for (mode, expected) in [
+            ("split_time_short", "expected exactly 8"),
+            ("split_time_overflow", "time conversion produced"),
+        ] {
+            let query = split_time_zonal_query(mode, mode, None, r#"{"time":{"index":1}}"#, true);
+            let error = capture_query_error(&query);
+            assert!(error.contains(expected), "{error}");
+            assert_time_chunk_gets(mode, false);
+        }
     }
 
     #[pg_test]
@@ -6714,6 +6955,13 @@ mod tests {
     #[pg_test]
     fn zarr_minio_v3_crc32c_corruption_fails_closed_e2e() {
         create_minio_v3_e2e_table("zarr_v3_bad_crc", "nested/bad_crc", false);
+        let count_error = capture_query_error("SELECT count(*) FROM zarr_v3_bad_crc");
+        assert!(
+            count_error
+                .to_ascii_lowercase()
+                .contains("checksum mismatch"),
+            "{count_error}"
+        );
         let message = capture_query_error(
             r#"SELECT value
                  FROM zarr_v3_bad_crc

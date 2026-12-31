@@ -1,0 +1,22 @@
+name: PostGIS demo
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  demo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: docker compose config --quiet
+      - run: docker compose run --rm --build -T demo
+      - run: docker compose run --rm -T demo python3 -B benchmarks/parcels.py --runs 0
+      - run: docker compose run --rm -T demo python3 -B benchmarks/parcels.py --runs 0 --scattered

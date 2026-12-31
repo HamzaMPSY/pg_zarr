@@ -15,6 +15,8 @@ use super::grid::{CoordinateEnvelope, HorizontalCell};
 use super::point::numeric_cell_to_f64;
 use super::postgis::{MAX_COVERAGE_CANDIDATES, PostgisCatalog};
 
+mod batch;
+
 pub(super) const MAX_SPATIAL_CANDIDATE_CELLS: usize = 10_000_000;
 pub(super) const MAX_SPATIAL_OUTPUT_CELLS: usize = 1_000_000;
 pub(super) const SPATIAL_INTERRUPT_POLL_CELLS: usize = 1_024;
@@ -184,6 +186,24 @@ fn visit_foreign_table_cells(
     call_selectors: Option<&str>,
     mut visitor: impl FnMut(SpatialCellRow) -> ZarrFdwResult<()>,
 ) -> ZarrFdwResult<i32> {
+    with_zonal_scan(foreign_table, call_selectors, |fdw, postgis| {
+        visit_prepared_scan(
+            fdw,
+            postgis,
+            region_ewkb,
+            call_selectors.is_some(),
+            &mut visitor,
+        )
+    })
+}
+
+/// Share invoker privilege checks, selector binding and cleanup for all
+/// polygon reductions, including batches spanning disjoint chunk windows.
+fn with_zonal_scan<T>(
+    foreign_table: &str,
+    call_selectors: Option<&str>,
+    visit: impl FnOnce(&mut ZarrFdw, &PostgisCatalog) -> ZarrFdwResult<T>,
+) -> ZarrFdwResult<T> {
     // Fail before any remote metadata request when the optional spatial
     // dependency is absent or incomplete.
     let postgis = PostgisCatalog::require()?;
@@ -206,7 +226,7 @@ fn visit_foreign_table_cells(
         None => DimensionSelectors::default(),
     };
     let mut fdw = ZarrFdw::new(table.server)?;
-    fdw.set_call_dimension_selectors(call_selectors)?;
+    fdw.set_zonal_selectors(call_selectors)?;
     let begin = <ZarrFdw as ForeignDataWrapper<ZarrFdwError>>::begin_scan(
         &mut fdw,
         &[],
@@ -220,13 +240,7 @@ fn visit_foreign_table_cells(
         return Err(error);
     }
 
-    let result = visit_prepared_scan(
-        &mut fdw,
-        &postgis,
-        region_ewkb,
-        selector_aware,
-        &mut visitor,
-    );
+    let result = visit(&mut fdw, &postgis);
     let cleanup = <ZarrFdw as ForeignDataWrapper<ZarrFdwError>>::end_scan(&mut fdw);
     match (result, cleanup) {
         (Ok(value), Ok(())) => Ok(value),
@@ -299,18 +313,7 @@ fn visit_prepared_scan(
         }
         visited = visited.saturating_add(1);
         let cell = fdw.spatial_last_emitted_cell(axes)?;
-        let value = row
-            .iter()
-            .find(|(name, _)| name.as_str() == value_column)
-            .ok_or_else(|| {
-                ZarrFdwError::InvalidMetadata(format!(
-                    "spatial result did not contain value column '{value_column}'"
-                ))
-            })?
-            .1
-            .as_ref()
-            .map(numeric_cell_to_f64)
-            .transpose()?;
+        let value = row_value(&row, &value_column)?;
         candidates.push((cell, value));
         if candidates.len() == MAX_COVERAGE_CANDIDATES {
             visit_covered_batch(
@@ -334,6 +337,20 @@ fn visit_prepared_scan(
         )?;
     }
     Ok(crs.epsg)
+}
+
+fn row_value(row: &Row, value_column: &str) -> ZarrFdwResult<Option<f64>> {
+    row.iter()
+        .find(|(name, _)| name.as_str() == value_column)
+        .ok_or_else(|| {
+            ZarrFdwError::InvalidMetadata(format!(
+                "spatial result did not contain value column '{value_column}'"
+            ))
+        })?
+        .1
+        .as_ref()
+        .map(numeric_cell_to_f64)
+        .transpose()
 }
 
 fn visit_covered_batch(

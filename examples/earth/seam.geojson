@@ -1,0 +1,41 @@
+{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "type": "Feature",
+      "id": "across-seam",
+      "properties": {"description": "Study strip spanning two Sentinel-2 tiles north of Amsterdam"},
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [[[4.414,52.465],[4.679,52.465],[4.679,52.494],[4.414,52.494],[4.414,52.465]]]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "west-only",
+      "properties": {},
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [[[4.42,52.47],[4.46,52.47],[4.46,52.49],[4.42,52.49],[4.42,52.47]]]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "overlap",
+      "properties": {},
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [[[4.50,52.47],[4.60,52.47],[4.60,52.49],[4.50,52.49],[4.50,52.47]]]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "east-only",
+      "properties": {},
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [[[4.63,52.47],[4.67,52.47],[4.67,52.49],[4.63,52.49],[4.63,52.47]]]
+      }
+    }
+  ]
+}

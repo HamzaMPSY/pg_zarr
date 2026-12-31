@@ -6,6 +6,19 @@ object stores, or a secured local filesystem directory. A scan reads one
 rank-1 through rank-64 value array whose named dimensions resolve to sibling
 coordinate arrays.
 
+For a working example, start with the [weather query](first-query.md) or
+[parcel tutorial](parcels.md). Use this page to check a specific option or limit.
+
+| Task | See |
+| --- | --- |
+| Set up storage and credentials | [Server options](#enable-the-wrapper) |
+| Find arrays and match SQL types | [Inspection](#inspect-a-dataset) and [foreign tables](#query-an-array) |
+| Choose a time, level or band | [Dimension selectors](#query-an-array) |
+| Work with shards or microscopy data | [Zarr v3](#zarr-v3-subset) and [OME-Zarr](#ome-zarr-05-multiscales) |
+| Sample a point or area | [Points](#sample-a-spatial-point), [polygons](#select-polygon-cells-and-calculate-zonal-statistics) and [batches](#calculate-statistics-for-many-polygons) |
+| Interpret scientific values | [Time](#decode-time-coordinates-from-attributes) and [packing and missing data](#decode-packed-scientific-values) |
+| Check query behavior | [Aggregates](#aggregate-pushdown) and [limitations](#current-limitations) |
+
 ## Enable the wrapper
 
 ```sql
@@ -125,6 +138,11 @@ Chunk execution is bounded by three optional server settings:
 Reads are prefetched in deterministic chunk order without background tasks.
 S3 and HTTP(S) use the configured read concurrency; local stores use one
 effective read at a time while retaining the same byte and cache limits.
+For a remote store, pg_zarr can check the format markers of one node
+concurrently. For example, it can request both `.zarray` and `zarr.json` while
+still rejecting an array that has both. The same request and byte limits apply
+to these checks and to concurrent reads of direct coordinate chunks. Decoding
+follows coordinate order.
 The compressed cache belongs to one query execution, so bytes never cross
 roles, credentials, server changes, or queries. A rescan within the same query
 can reuse cached chunks.
@@ -260,9 +278,10 @@ name aliases. Incompatible recognized signals fail instead of being guessed.
 Names such as `depth`, `height`, `altitude`, `level`, `lev`, and `z` are vertical
 aliases, while band and channel remain distinct roles.
 
-Supported v2 value mappings are `<f4` to `real`, `<f8` to `double precision`,
+Supported v2 value mappings are `|u1` to `smallint`, `<u2` to `integer`,
+`<f4` to `real`, `<f8` to `double precision`,
 `|i1`/`<i1` to PostgreSQL internal `"char"`, `<i2` to `smallint`, `<i4` to
-`integer`, and `<i8` to `bigint`. The corresponding supported v3 identifiers
+`integer`, and `<i8` to `bigint`. Unsigned v2 values widen to preserve 255 and 65,535. Supported v3 identifiers
 are `float32`, `float64`, `int8`, `int16`, `int32`, and `int64`. A coordinate
 classified as time must be declared `timestamptz`; every other currently
 supported numeric coordinate must be `double precision`. Dimension columns do
@@ -300,7 +319,8 @@ options (
 );
 ```
 
-Index selectors do not download coordinate values. Value selectors compare
+An index selector alone needs no coordinate values. Projecting that coordinate
+or using a value filter can still require them. Value selectors compare
 exactly in the stored numeric coordinate domain and load only the required
 coordinate vectors; they are not decoded as timestamps, strings, or CF-packed
 values. List inputs are unordered API constraints, not output ordering hints:
@@ -317,6 +337,33 @@ spatial overloads, operation-owned X/Y dimensions, plus Time for by-time
 operations, cannot be selected through `dimension_selectors`; every auxiliary
 dimension must resolve to zero or one exact index.
 
+### Use a consolidated Zarr v2 snapshot
+
+For an immutable store with a complete, matching root `.zmetadata`, enable
+consolidated reads on an ordinary v2 foreign table.
+
+```sql
+ALTER FOREIGN TABLE temperature OPTIONS (ADD consolidated_v2 'true');
+EXPLAIN (ANALYZE, COSTS OFF)
+SELECT count(*), sum(value) FROM temperature WHERE x = 110 AND y = 20;
+ALTER FOREIGN TABLE temperature OPTIONS (DROP consolidated_v2);
+```
+
+The default is `false`. When enabled, the scan reads one format-1 JSON object
+of at most 1 MiB. Its `metadata` map must contain only v2 `.zgroup`, `.zarray`
+and `.zattrs` documents at safe, distinct paths. The scan uses that map for
+the value array, ancestors, coordinates, attributes and spatial CRS. Absent
+optional attributes stay absent. Missing required metadata, ambiguous nodes
+or an unreadable manifest fail the query. The scan never checks loose files
+for updates or falls back to them. Coordinate and value chunks still come
+from the store. Publish chunks and metadata together under a versioned path.
+A stale manifest can silently give incorrect results.
+
+`EXPLAIN ANALYZE` shows `Zarr Metadata Source` and the actual metadata GET
+count. This option does not change inspection functions or enable consolidated
+v3 or OME multiscale selection. [Measure the tradeoff](performance.md) before
+enabling it for a store with many unrelated arrays.
+
 ### Zarr v3 subset
 
 Zarr v3 arrays must use a regular chunk grid and a validated codec pipeline.
@@ -327,12 +374,13 @@ levels range from 0 through 9, and CRC32C uses its four-byte little-endian
 trailer. Codec stages cannot be duplicated or reordered. Multi-byte values
 must declare little-endian byte order in the `bytes` codec.
 
-The v3 Blosc codec accepts the compiled `blosclz`, `lz4`, and `lz4hc` cnames,
+Zarr v2 Blosc reads support Zstandard, including bitshuffled unsigned
+pixels from the EOPF Sentinel example. The v3 Blosc codec accepts `blosclz`, `lz4`, and `lz4hc` cnames,
 compression levels from 0 through 9, `noshuffle`, `shuffle`, or `bitshuffle`,
 and a non-negative `blocksize`. A positive `typesize` is required for byte or
 bit shuffle and optional for `noshuffle`. The spec-defined `zstd`, `snappy`,
-and `zlib` Blosc cnames are rejected before any chunk read because they are not
-enabled in this build. This is independent of the supported Zarr v3 `zstd`
+and `zlib` Blosc cnames are rejected by the v3 metadata validator before
+any chunk read. This is independent of the supported Zarr v3 `zstd`
 codec.
 
 The v3 Zstandard codec requires a compression `level` from -131072 through 22
@@ -558,6 +606,13 @@ the root `ID["EPSG", ...]` clause of WKT2 in `spatial_ref` or `crs_wkt`.
 Nested WKT identifiers, such as the geographic base CRS inside a projected
 CRS, are not treated as the array CRS. Conflicting identifiers fail closed.
 
+For a rectilinear grid whose CRS is documented only in its external catalog,
+set a foreign table option such as `spatial_srid '32631'`. Verify the native
+coordinate axes and EPSG code first. This declares the existing coordinates.
+It does not move the grid or geocode a sensor image. A disagreement with a
+resolved EPSG code, an unresolved WKT-only CRS or a missing grid mapping still
+fails. An omitted option retains strict metadata-only resolution.
+
 `nearest` independently selects the closest stored x and y coordinate. A tie is
 resolved to the lower logical array index, including on descending axes.
 `exact` returns a sample only when the transformed point exactly matches both
@@ -667,6 +722,56 @@ value is SQL `NULL`. `valid_count`, `min`, `max`, `sum`, and `avg` ignore decode
 NULL values. With no valid values, `valid_count` is zero and the numeric
 aggregates are NULL. Values and aggregates are widened to `double precision`.
 
+For `zarr_zonal_stats` and `zarr_zonal_stats_batch`, a physical time
+`index` on the table or the call can narrow a projected time coordinate to
+one stored chunk. The selected chunk still passes decoding and finite-value
+checks. The timestamp is converted when the scan visits a matching cell.
+Unrequested time chunks are not inspected. Time value selectors, sharded time
+coordinates and by-time queries keep their usual vector reads.
+
+### Calculate statistics for many polygons
+
+```sql
+WITH input AS (
+  SELECT array_agg(id ORDER BY id) AS ids,
+         array_agg(ST_AsEWKB(geom) ORDER BY id) AS regions
+  FROM parcels
+)
+SELECT input.ids[s.region_index] AS id, s.count, s.valid_count, s.avg
+FROM input CROSS JOIN LATERAL zarr_zonal_stats_batch(
+  'public.temperature', input.regions, '{"time":{"index":1}}'
+) AS s
+ORDER BY id;
+```
+
+Use a unique ordering key for both arrays. The function accepts
+`(foreign_table text, regions_ewkb bytea[], dimension_selectors text DEFAULT '{}')`.
+It returns `region_index bigint` followed by the seven `zarr_zonal_stats`
+columns above. The index is one-based input order, like `WITH ORDINALITY`,
+even for arrays with a different lower bound. Duplicates and overlapping
+polygons each have their own statistics. An empty array produces zero rows.
+A valid polygon outside the grid produces one row with zero counts and
+NULL aggregates. A NULL entry or invalid polygon fails the whole batch.
+
+One call shares metadata and coordinates. It visits the logical chunks touched
+by individual envelopes in native axis order, checking cell centers separately
+for each polygon. With v3 sharding, these are inner chunks. One shard can
+serve multiple byte ranges. The selector-aware single-polygon rules apply to every
+region. The batch accepts up to 4,096 polygons, 8 MiB per EWKB, 16 MiB total
+EWKB and 262,144 region/chunk pairs. Both the sum of candidate cells across
+regions and the sum of scanned cells across merged per-chunk windows must fit
+within 10,000,000 cells each. For larger jobs, divide parcels into batches
+of nearby regions. See [the runnable query](https://github.com/HamzaMPSY/pg_zarr/blob/main/examples/demo.sql).
+
+For a successful batch call, `SET LOCAL client_min_messages = debug1` inside
+a transaction exposes one `pg_zarr batch` JSON message. It includes the
+storage backend, cumulative metadata, coordinate and data GET counts,
+encoded object bytes, present and missing chunks and cells examined.
+This covers all windows of the function scan. The counters describe object
+reads at the FDW level and exclude transport headers and client verification.
+The HTTP backend reports `http` for both HTTPS and explicitly enabled HTTP.
+See the [direct HTTPS benchmark](earth.md#direct-https-benchmark).
+
 ### Add a time range to polygon queries
 
 For an array with one discovered time dimension, use
@@ -775,7 +880,8 @@ each selected logical time index; a slice with no covered or valid values has
 zero counts and NULL numeric aggregates. If no stored timestamp falls in the
 requested range, both functions return no rows.
 
-The spatial-time candidate window is limited to 10,000,000 logical cells,
+The by-time functions compute cell-center coverage once per call and reuse it
+across the selected time steps. The spatial-time candidate window is limited to 10,000,000 logical cells,
 `zarr_cells_by_time` returns at most 1,000,000 rows, and at most 1,000,000 time
 slices may be selected. These functions preserve the same PostGIS boundary,
 CRS, privilege, scientific-decoding, cache, and cancellation rules as the
@@ -895,6 +1001,11 @@ semantics. `count(*)` includes matching logical cells whose value is NULL;
 `count(column)`, `sum`, `avg`, `min`, and `max` ignore NULL. Non-count
 aggregates return NULL for an empty or all-NULL selection.
 
+Unfiltered value reductions can process contiguous runs of cells. A plain
+`count(*)` without selectors or CF decoding counts the logical extent of
+each validated chunk, excluding physical edge padding. This still reads
+and validates the payload, so a damaged chunk remains a query error.
+
 Pushdown currently applies only to scalar aggregates over plain columns. A
 query with `GROUP BY`, `DISTINCT`, an aggregate `FILTER` or `HAVING` clause, an
 aggregate expression such as `sum(temperature + 1)`, or a predicate the wrapper
@@ -928,8 +1039,9 @@ single Foreign Scan or retains a local Aggregate node.
 - A foreign-table scan still represents one value array and at most one queried
   non-dimension value column. Multi-variable scans and functional `bands`
   execution are not supported.
-- Spatial functions are limited to rank-2 rectilinear arrays with one discovered
-  horizontal x/longitude axis and one y/latitude axis. Polygon operations use
+- Spatial functions need a rectilinear array with one discovered horizontal
+  x/longitude axis and one y/latitude axis. Legacy calls require rank 2.
+  Selector-aware and by-time calls support additional dimensions as described above. Polygon operations use
   center coverage only. They do not implement cell-footprint or area-weighted
   statistics, geographic distance, interpolation, curvilinear coordinates,
   rotated grids, or topology repair.
@@ -939,7 +1051,7 @@ single Foreign Scan or retains a local Aggregate node.
 - Raw, gzip, zlib, and Blosc/LZ4 chunk compression is supported for v2. The v3
   subset supports the ordered `transpose`, `bytes`, `gzip`, bounded Blosc, or
   bounded Zstandard, and `crc32c` pipeline described above.
-- Non-empty v2 filters, Fortran order, consolidated metadata, storage
+- Non-empty v2 filters, Fortran order, consolidated v3 metadata, storage
   transformers, writes, and OME-Zarr semantics outside the bounded 0.5
   multiscale subset above are not supported.
 - `LIMIT` alone does not prevent coordinate metadata loading; use selective

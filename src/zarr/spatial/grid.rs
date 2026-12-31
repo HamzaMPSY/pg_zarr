@@ -118,11 +118,22 @@ pub(crate) fn inclusive_center_bounds(
     validate_finite_values("axis", values)?;
     validate_finite_target("lower bound", lo)?;
     validate_finite_target("upper bound", hi)?;
+    Ok(center_bounds_with_order(values, axis_order(values), lo, hi))
+}
+
+/// Batch scans validate coordinates and classify each axis once. Bounds
+/// come from already validated finite PostGIS envelopes.
+pub(super) fn center_bounds_with_order(
+    values: &[f64],
+    order: AxisOrder,
+    lo: f64,
+    hi: f64,
+) -> Option<IndexBounds> {
     if values.is_empty() || lo > hi {
-        return Ok(None);
+        return None;
     }
 
-    let bounds = match axis_order(values) {
+    match order {
         AxisOrder::Ascending => {
             let start = values.partition_point(|value| *value < lo);
             let end_exclusive = values.partition_point(|value| *value <= hi);
@@ -149,8 +160,7 @@ pub(crate) fn inclusive_center_bounds(
                 end: matches.next_back().unwrap_or(start),
             })
         }
-    };
-    Ok(bounds)
+    }
 }
 
 /// Locate an exactly equal center, preferring the lowest global array index.
@@ -273,7 +283,7 @@ impl GridWindowPlan {
     }
 }
 
-fn checked_window_cell_count(bounds: &[IndexBounds; 2]) -> ZarrFdwResult<usize> {
+pub(super) fn checked_window_cell_count(bounds: &[IndexBounds; 2]) -> ZarrFdwResult<usize> {
     bounds.iter().try_fold(1usize, |total, bounds| {
         let extent = bounds
             .end

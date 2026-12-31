@@ -69,6 +69,7 @@ pub(crate) fn resolve_crs(
     array_attributes: &Map<String, Value>,
     group_attributes: Option<&Map<String, Value>>,
     grid_mapping: Option<GridMappingMetadata<'_>>,
+    declared_srid: Option<i32>,
 ) -> ZarrFdwResult<ResolvedCrs> {
     let expected_mapping_path = grid_mapping_sibling_path(array_path, array_attributes)?;
     match (expected_mapping_path.as_deref(), grid_mapping.as_ref()) {
@@ -121,6 +122,19 @@ pub(crate) fn resolve_crs(
             attributes,
             &mut collected,
         )?;
+    }
+
+    // Some providers publish the CRS in an external catalog only. A table
+    // declaration may fill that gap, never repair a broken grid mapping or
+    // override an unresolvable WKT. Compare any known code below.
+    if let Some(code) = declared_srid
+        && (!collected.epsg.is_empty()
+            || (expected_mapping_path.is_none() && collected.wkt.is_empty()))
+    {
+        collected.epsg.push(EpsgCandidate {
+            code,
+            source: "spatial_srid table option".to_string(),
+        });
     }
 
     let Some(first) = collected.epsg.first() else {
@@ -583,6 +597,7 @@ mod tests {
                 path: "nested/spatial_ref",
                 attributes: &mapping,
             }),
+            None,
         )
         .unwrap();
 
@@ -624,17 +639,50 @@ mod tests {
                     path: "other/spatial_ref",
                     attributes: &mapping,
                 }),
+                None,
             )
             .is_err()
         );
-        assert!(resolve_crs("nested/raw", &array, None, None).is_err());
+        assert!(resolve_crs("nested/raw", &array, None, None, None).is_err());
+    }
+
+    #[test]
+    fn declared_srid_fills_only_an_absent_crs() {
+        let empty = Map::new();
+        let resolve =
+            |attrs: &Map<String, Value>| resolve_crs("value", attrs, None, None, Some(32631));
+        assert!(resolve_crs("value", &empty, None, None, None).is_err());
+        assert_eq!(resolve(&empty).unwrap().epsg, 32631);
+        assert!(resolve(&attributes(json!({"epsg_code":32631}))).is_ok());
+        for attrs in [
+            json!({"epsg_code":4326}),
+            json!({"crs_wkt":"unknown"}),
+            json!({"epsg_code":"invalid"}),
+            json!({"grid_mapping":"missing"}),
+        ] {
+            assert!(resolve(&attributes(attrs)).is_err());
+        }
+        let mapped = attributes(json!({"grid_mapping":"ref"}));
+        assert!(
+            resolve_crs(
+                "value",
+                &mapped,
+                None,
+                Some(GridMappingMetadata {
+                    path: "ref",
+                    attributes: &empty
+                }),
+                Some(32631)
+            )
+            .is_err()
+        );
     }
 
     #[test]
     fn rejects_conflicting_epsg_candidates() {
         let array = attributes(json!({"crs": "EPSG:4326"}));
         let group = attributes(json!({"epsg_code": 3857}));
-        let error = resolve_crs("nested/raw", &array, Some(&group), None).unwrap_err();
+        let error = resolve_crs("nested/raw", &array, Some(&group), None, None).unwrap_err();
         assert!(error.to_string().contains("conflicting EPSG identifiers"));
     }
 
@@ -649,7 +697,7 @@ mod tests {
                 "ID[\"EPSG\",4326]]"
             )
         }));
-        let resolved = resolve_crs("precipitation_amount", &gridmet, None, None).unwrap();
+        let resolved = resolve_crs("precipitation_amount", &gridmet, None, None, None).unwrap();
         assert_eq!(resolved.epsg, 4326);
         assert!(resolved.wkt.is_some());
 
@@ -672,18 +720,18 @@ mod tests {
             "crs_wkt": "GEOGCRS[\"WGS 84\",ID[\"EPSG\",4326]]",
             "epsg_code": 3857
         }));
-        let error = resolve_crs("nested/raw", &array, None, None).unwrap_err();
+        let error = resolve_crs("nested/raw", &array, None, None, None).unwrap_err();
         assert!(error.to_string().contains("conflicting EPSG identifiers"));
     }
 
     #[test]
     fn rejects_wkt_only_or_invalid_epsg_metadata() {
         let wkt = attributes(json!({"crs_wkt": "GEOGCRS[\"WGS 84\"]"}));
-        assert!(resolve_crs("nested/raw", &wkt, None, None).is_err());
+        assert!(resolve_crs("nested/raw", &wkt, None, None, None).is_err());
 
         for value in [json!(0), json!(-1), json!("EPSG:0"), json!("EPSG:abc")] {
             let invalid = attributes(json!({"epsg_code": value}));
-            assert!(resolve_crs("nested/raw", &invalid, None, None).is_err());
+            assert!(resolve_crs("nested/raw", &invalid, None, None, None).is_err());
         }
     }
 
@@ -698,7 +746,7 @@ mod tests {
                 "epsg_code": 3857,
                 "GeoTransform": value
             }));
-            assert!(resolve_crs("nested/raw", &invalid, None, None).is_err());
+            assert!(resolve_crs("nested/raw", &invalid, None, None, None).is_err());
         }
 
         let array = attributes(json!({
@@ -709,7 +757,7 @@ mod tests {
             "epsg_code": 3857,
             "GeoTransform": [10, 1, 0, 2, 0, -1]
         }));
-        let error = resolve_crs("nested/raw", &array, Some(&group), None).unwrap_err();
+        let error = resolve_crs("nested/raw", &array, Some(&group), None, None).unwrap_err();
         assert!(error.to_string().contains("conflicting GeoTransform"));
     }
 }

@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import struct
 import threading
 import time
 from urllib.parse import unquote, urlsplit
@@ -28,6 +29,9 @@ MODES = {
     "plain",
     "range_200",
     "redirect_chunk",
+    "split_time",
+    "split_time_overflow",
+    "split_time_short",
     "stall_chunk",
 }
 CASE_PATTERN = re.compile(r"^[A-Za-z0-9_-]+$")
@@ -103,16 +107,21 @@ def decode_segments(path: str) -> list[str] | None:
     return segments
 
 
-def fixture_object(fixture: str, object_segments: list[str]) -> tuple[Path, str] | None:
+def fixture_object(
+    fixture: str, object_segments: list[str], *, split_time: bool = False
+) -> tuple[Path, str] | None:
     if fixture not in FIXTURES or not object_segments:
         return None
+    key = "/".join(object_segments)
+    if split_time and key == "nested/time/1":
+        object_segments = ["nested", "time", "0"]
     fixture_root = (FIXTURE_ROOT / fixture).resolve()
     candidate = fixture_root.joinpath(*object_segments).resolve(strict=False)
     try:
         candidate.relative_to(fixture_root)
     except ValueError:
         return None
-    return candidate, "/".join(object_segments)
+    return candidate, key
 
 
 def parse_range(value: str, total: int) -> tuple[int, int] | None:
@@ -215,7 +224,8 @@ class Handler(BaseHTTPRequestHandler):
         if not CASE_PATTERN.fullmatch(case) or mode not in MODES:
             self.send_empty(404)
             return
-        resolved = fixture_object(fixture, segments[4:])
+        split_time = fixture == "e2e.zarr" and mode.startswith("split_time")
+        resolved = fixture_object(fixture, segments[4:], split_time=split_time)
         if resolved is None:
             self.send_empty(400)
             return
@@ -259,6 +269,18 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         body = path.read_bytes()
+        if split_time:
+            # Expose the two little-endian f64 timestamps as separate objects.
+            if object_key == "nested/time/.zarray":
+                body = json.dumps({**json.loads(body), "chunks": [1]}).encode()
+            elif object_key == "nested/time/0":
+                body = body[:8]
+            elif object_key == "nested/time/1":
+                body = body[8:]
+                if mode == "split_time_short":
+                    body = body[:-1]
+                elif mode == "split_time_overflow":
+                    body = struct.pack("<d", 1e30)
         etag = f'"{sha256(body).hexdigest()}"'
         if mode == "stall_chunk" and object_key == "nested/raw/0.0.0":
             self.send_response(200)

@@ -1,0 +1,8 @@
+/* Keep commands readable alongside the copy button on small screens. */
+@media (max-width: 44em) {
+  .md-typeset pre > code {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    padding-right: 2.2rem;
+  }
+}

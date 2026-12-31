@@ -1,0 +1,53 @@
+site_name: pg_zarr
+site_description: Query Zarr arrays from PostgreSQL and calculate spatial statistics with PostGIS.
+site_url: !ENV READTHEDOCS_CANONICAL_URL
+# The checked-in site/ directory is the separate interactive grid.
+site_dir: .dev/docs/site
+strict: true
+exclude_docs: |
+  requirements.txt
+  roadmap.md
+theme:
+  name: material
+  font: false
+  icon:
+    logo: material/grid
+  palette:
+    primary: teal
+    accent: deep orange
+  features:
+    - content.code.copy
+    - navigation.footer
+    - navigation.sections
+    - navigation.top
+extra_css:
+  - styles.css
+plugins:
+  - search
+markdown_extensions:
+  - tables
+  - pymdownx.highlight
+  - pymdownx.superfences
+  - toc:
+      permalink: true
+validation:
+  links:
+    anchors: warn
+    unrecognized_links: warn
+nav:
+  - What pg_zarr does: index.md
+  - Installation:
+      - Local PostgreSQL: install.md
+      - Docker and Podman: docker.md
+  - First queries:
+      - Read weather over HTTPS or S3: first-query.md
+      - Calculate parcel averages: parcels.md
+      - Connect your own array: connect.md
+  - Working with large datasets:
+      - Sentinel and ERA5 examples: earth.md
+      - Measure chunk reads: performance.md
+  - Reference:
+      - SQL, storage and formats: usage.md
+      - Troubleshooting: troubleshooting.md
+      - Build and test: development.md
+      - Source on GitHub: https://github.com/HamzaMPSY/pg_zarr/tree/main

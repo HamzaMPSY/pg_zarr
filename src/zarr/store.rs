@@ -772,6 +772,22 @@ impl ZarrStore {
         self.block_on_interruptibly(self.get_object_optional(key, max_bytes))
     }
 
+    /// The caller sizes this window using the count and encoded-byte limits.
+    /// Poll in the foreground so cancellation drops the whole group and
+    /// successful bodies are returned in key order.
+    pub(super) fn get_object_window(
+        &self,
+        keys: impl Iterator<Item = String>,
+        max_bytes: usize,
+    ) -> ZarrFdwResult<Vec<(String, Option<Vec<u8>>)>> {
+        self.block_on_interruptibly(futures_util::future::try_join_all(keys.map(
+            |key| async move {
+                let bytes = self.get_object_optional(&key, max_bytes).await?;
+                Ok((key, bytes))
+            },
+        )))
+    }
+
     /// Create an owned, exactly bounded storage range request. This method
     /// never falls back to reading the complete object.
     pub(crate) fn get_object_range_owned(

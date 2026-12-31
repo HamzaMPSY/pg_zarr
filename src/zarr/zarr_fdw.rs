@@ -40,6 +40,7 @@ use super::aggregate::{
 use super::cache::{CachedObject, CompressedChunkCache};
 use super::chunk::{ChunkIndexCursor, IndexBounds, chunk_key};
 use super::codec::{CodecDecode, CodecPipeline};
+use super::consolidated::ConsolidatedV2;
 use super::dataset::{
     CoordinateSource, Dataset, DimensionRole, named_array_dataset, named_dimensions,
     ome_rank2_dataset,
@@ -80,6 +81,7 @@ use super::store::{
 use super::{ZarrFdwError, ZarrFdwResult};
 
 // Table option names.
+const OPT_CONSOLIDATED_V2: &str = "consolidated_v2";
 const OPT_ARRAY_GROUP: &str = "array_group";
 const OPT_MULTISCALE_GROUP: &str = "multiscale_group";
 const OPT_MULTISCALE_INDEX: &str = "multiscale_index";
@@ -88,6 +90,7 @@ const OPT_BANDS: &str = "bands";
 const OPT_TIME_UNIT: &str = "time_unit";
 const OPT_TIME_ORIGIN: &str = "time_origin";
 const OPT_TIME_FROM_ATTRS: &str = "time_from_attrs";
+const OPT_SPATIAL_SRID: &str = "spatial_srid";
 const OPT_DECODE_CF: &str = "decode_cf";
 const OPT_MAX_CONCURRENT_READS: &str = "max_concurrent_reads";
 const OPT_MAX_INFLIGHT_BYTES: &str = "max_inflight_bytes";
@@ -305,6 +308,15 @@ fn spatial_time_value_in_range(
     Ok(start_micros <= micros && micros < end_micros)
 }
 
+/// A physical time selector can project one timestamp without materializing
+/// a full vector. Keep the scalar separate so no planner can mistake it for
+/// a vector starting at zero.
+struct FixedTime {
+    axis: usize,
+    index: usize,
+    raw: f64,
+}
+
 #[wrappers_fdw(
     version = "0.1.0",
     author = "HamzaMPSY",
@@ -323,6 +335,9 @@ pub(crate) struct ZarrFdw {
     // selected value array attributes retained for operation-layer metadata
     // such as strict CRS resolution
     array_attributes: Map<String, JsonValue>,
+    spatial_srid: Option<i32>,
+    // Retain the same authority for later spatial CRS lookups.
+    consolidated: Option<ConsolidatedV2>,
     // explicit OME-Zarr 0.5 selection, retained for EXPLAIN ANALYZE only
     selected_ome_level: Option<ResolvedOmeLevel>,
     // scientific meaning assigned by the metadata adapter, in array order
@@ -336,6 +351,8 @@ pub(crate) struct ZarrFdw {
     fill_bytes: Option<Vec<u8>>,
     // coordinate values per axis when required by projection or restrictions
     coords: Vec<Option<Vec<f64>>>,
+    zonal_scan: bool,
+    fixed_time: Option<FixedTime>,
     // conservative physical cell window shared by ordinary and spatial scans
     selection: Selection,
     // Persistent foreign-table selectors and one optional selector-aware
@@ -654,8 +671,8 @@ fn expected_value_pg_type(dtype: DType, decode_cf: bool) -> (pg_sys::Oid, &'stat
         DType::F32 => (pg_sys::FLOAT4OID, "real"),
         DType::F64 => (pg_sys::FLOAT8OID, "double precision"),
         DType::I8 => (pg_sys::CHAROID, r#""char""#),
-        DType::I16 => (pg_sys::INT2OID, "smallint"),
-        DType::I32 => (pg_sys::INT4OID, "integer"),
+        DType::I16 | DType::U8 => (pg_sys::INT2OID, "smallint"),
+        DType::I32 | DType::U16 => (pg_sys::INT4OID, "integer"),
         DType::I64 => (pg_sys::INT8OID, "bigint"),
     }
 }
@@ -698,6 +715,10 @@ fn validate_column_types(
 }
 
 fn validate_coordinate_values(axis: &str, values: &[f64]) -> ZarrFdwResult<()> {
+    validate_coordinate_window(axis, values, 0)
+}
+
+fn validate_coordinate_window(axis: &str, values: &[f64], start: usize) -> ZarrFdwResult<()> {
     if let Some((index, value)) = values
         .iter()
         .enumerate()
@@ -705,7 +726,10 @@ fn validate_coordinate_values(axis: &str, values: &[f64]) -> ZarrFdwResult<()> {
     {
         return Err(ZarrFdwError::CoordinateReadError {
             axis: axis.to_string(),
-            error: format!("coordinate value at index {index} is not finite ({value})"),
+            error: format!(
+                "coordinate value at index {} is not finite ({value})",
+                start + index
+            ),
         });
     }
 
@@ -790,6 +814,8 @@ impl ZarrFdw {
         Ok(match dt {
             DType::F32 => Cell::F32(f32::from_le_bytes(b.try_into().map_err(|_| ok(4))?)),
             DType::F64 => Cell::F64(f64::from_le_bytes(b.try_into().map_err(|_| ok(8))?)),
+            DType::U8 => Cell::I16(u8::from_le_bytes(b.try_into().map_err(|_| ok(1))?).into()),
+            DType::U16 => Cell::I32(u16::from_le_bytes(b.try_into().map_err(|_| ok(2))?).into()),
             DType::I8 => Cell::I8(b.first().copied().ok_or_else(|| ok(1))? as i8),
             DType::I16 => Cell::I16(i16::from_le_bytes(b.try_into().map_err(|_| ok(2))?)),
             DType::I32 => Cell::I32(i32::from_le_bytes(b.try_into().map_err(|_| ok(4))?)),
@@ -813,7 +839,20 @@ impl ZarrFdw {
         Ok(())
     }
 
-    fn spatial_horizontal_coordinates(&self) -> ZarrFdwResult<(HorizontalAxes, &[f64], &[f64])> {
+    /// A zonal operation owns X/Y and can only visit one auxiliary time.
+    /// By-time operations need the full vector and use the normal setup.
+    pub(super) fn set_zonal_selectors(
+        &mut self,
+        selectors: DimensionSelectors,
+    ) -> ZarrFdwResult<()> {
+        self.set_call_dimension_selectors(selectors)?;
+        self.zonal_scan = true;
+        Ok(())
+    }
+
+    pub(super) fn spatial_horizontal_coordinates(
+        &self,
+    ) -> ZarrFdwResult<(HorizontalAxes, &[f64], &[f64])> {
         if self.rank < 2 {
             return Err(ZarrFdwError::InvalidMetadata(format!(
                 "spatial execution requires an array of rank 2 or greater, found rank {}",
@@ -1178,11 +1217,17 @@ impl ZarrFdw {
         let array_path = self.array_dir.clone();
         let array_attributes = self.array_attributes.clone();
         let group_path = array_parent_path(&array_path).to_string();
+        let source = MetadataSource::for_scan(
+            &self.store,
+            self.consolidated.as_ref(),
+            self.max_concurrent_reads,
+            self.max_inflight_bytes,
+        );
         let group_attributes =
-            read_array_attributes_optional(&self.store, &mut self.metrics, &group_path)?;
+            read_array_attributes_optional(source, &mut self.metrics, &group_path)?;
         let mapping_path = grid_mapping_sibling_path(&array_path, &array_attributes)?;
         let mapping_attributes = match mapping_path.as_deref() {
-            Some(path) => read_array_attributes_optional(&self.store, &mut self.metrics, path)?,
+            Some(path) => read_array_attributes_optional(source, &mut self.metrics, path)?,
             None => None,
         };
         resolve_crs(
@@ -1193,6 +1238,7 @@ impl ZarrFdw {
                 .as_deref()
                 .zip(mapping_attributes.as_ref())
                 .map(|(path, attributes)| GridMappingMetadata { path, attributes }),
+            self.spatial_srid,
         )
     }
 
@@ -1393,8 +1439,16 @@ impl ZarrFdw {
             }
             let length = axis_lengths[axis];
             let mut selected = None;
-            for index in 0..length {
-                if index.is_multiple_of(SELECTOR_INTERRUPT_POLL_CELLS) {
+            // The planner already intersected the two selectors. Bounds are
+            // conservative, so still check both residuals (e.g. sparse lists).
+            // An empty selection loses its per-axis bounds. In that case keep
+            // checking other axes for ambiguous multi-index selections.
+            let candidates = match self.selection.axis_bounds()[axis] {
+                Some(bounds) => bounds.start..bounds.end + 1,
+                None => 0..length,
+            };
+            for (offset, index) in candidates.enumerate() {
+                if offset.is_multiple_of(SELECTOR_INTERRUPT_POLL_CELLS) {
                     self.process_pending_interrupt()?;
                 }
                 if !self
@@ -1499,6 +1553,31 @@ impl ZarrFdw {
         )
     }
 
+    /// Freeze the auxiliary selection once. Each batch window must start
+    /// here, since successive restrictions would intersect unrelated chunks.
+    pub(super) fn spatial_batch_base(
+        &self,
+        axes: HorizontalAxes,
+    ) -> ZarrFdwResult<(Selection, [usize; 2])> {
+        let meta = self.axis_meta.as_ref().ok_or_else(|| {
+            ZarrFdwError::InvalidMetadata("spatial scan was not initialized".to_string())
+        })?;
+        Ok((
+            self.selection.clone(),
+            [meta.chunk_extent(axes.x)?, meta.chunk_extent(axes.y)?],
+        ))
+    }
+
+    pub(super) fn restrict_batch_window(
+        &mut self,
+        base: &Selection,
+        axes: HorizontalAxes,
+        bounds: [IndexBounds; 2],
+    ) -> ZarrFdwResult<()> {
+        self.selection.clone_from(base);
+        self.restrict_to_horizontal_bounds(axes, bounds)
+    }
+
     /// Narrow a rank-2-or-greater scan with semantic `[x, y]` bounds.
     pub(super) fn restrict_to_horizontal_bounds(
         &mut self,
@@ -1515,6 +1594,72 @@ impl ZarrFdw {
         axis_bounds[axes.x] = Some(horizontal_bounds[0]);
         axis_bounds[axes.y] = Some(horizontal_bounds[1]);
         self.restrict_to_axis_bounds(axis_bounds)
+    }
+
+    /// Consume a bounded part of a prepared batch window in native C order.
+    /// apply_spatial_dimension_selectors has fixed each auxiliary axis to one
+    /// index and rejected selectors on X/Y. Every run on the faster horizontal
+    /// axis therefore has a single selector result.
+    pub(super) fn read_spatial_batch_block(
+        &mut self,
+        limit: usize,
+        mut visit: impl FnMut(HorizontalCell, Option<Cell>) -> ZarrFdwResult<()>,
+    ) -> ZarrFdwResult<()> {
+        let dtype = self.dtype.expect("dtype set in begin_scan");
+        let mut remaining = limit;
+        while remaining > 0 && self.ensure_selected_cell_ready()? {
+            self.process_pending_interrupt()?;
+            let started = Instant::now();
+            let (axes, xs, ys) = self.spatial_horizontal_coordinates()?;
+            if remaining == limit {
+                // Preserve projection errors (e.g. out-of-range timestamps)
+                // for the fixed coordinates without rebuilding each FDW row.
+                for (axis, name) in self.axes.iter().enumerate() {
+                    if axis != axes.x
+                        && axis != axes.y
+                        && self.tgt_cols.iter().any(|col| &col.name == name)
+                    {
+                        self.coordinate_cell_at_cursor(axis)?;
+                    }
+                }
+            }
+            let fast = axes.x.max(axes.y);
+            let n = (self.sub_hi[fast] - self.sub_idx[fast] + 1)
+                .min(SELECTOR_INTERRUPT_POLL_CELLS)
+                .min(remaining);
+            let x0 = self.global_index_at_cursor(axes.x)?;
+            let y0 = self.global_index_at_cursor(axes.y)?;
+            let dx = usize::from(axes.x == fast);
+            let dy = usize::from(axes.y == fast);
+            if xs.len().saturating_sub(x0) <= (n - 1) * dx
+                || ys.len().saturating_sub(y0) <= (n - 1) * dy
+            {
+                return Err(ZarrFdwError::InvalidMetadata(
+                    "batch run exceeds horizontal coordinate length".to_string(),
+                ));
+            }
+            let values = self.value_run_at_cursor(dtype.itemsize(), fast, n)?;
+            for (i, raw) in values.enumerate() {
+                let x_index = x0 + i * dx;
+                let y_index = y0 + i * dy;
+                visit(
+                    HorizontalCell {
+                        x_index,
+                        y_index,
+                        x: xs[x_index],
+                        y: ys[y_index],
+                        distance: 0.0,
+                    },
+                    self.decode_value(dtype, raw)?,
+                )?;
+            }
+            self.metrics.record_decoding_time(started.elapsed());
+            self.metrics.record_cells(n, None);
+            self.sub_idx[fast] += n - 1;
+            self.advance_cursor();
+            remaining -= n;
+        }
+        Ok(())
     }
 
     /// Narrow an initialized scan to optional inclusive bounds for every
@@ -1595,11 +1740,40 @@ impl ZarrFdw {
         Ok(())
     }
 
+    /// Raw values along one selected axis in the loaded C-order chunk.
+    /// Trailing axes can be fixed by selectors, so adjacent samples may be
+    /// separated by a physical stride. The final axis has unit stride.
+    fn value_run_at_cursor(
+        &self,
+        width: usize,
+        axis: usize,
+        n: usize,
+    ) -> ZarrFdwResult<impl Iterator<Item = &[u8]>> {
+        let offset = checked_flat_offset(&self.sub_idx, &self.chunk_shape)?;
+        // checked_flat_offset checked the full shape product. Stay within
+        // that shape and check both ends against the actual decoded bytes.
+        if n == 0 || n > self.chunk_shape[axis] - self.sub_idx[axis] {
+            return Err(ZarrFdwError::InvalidMetadata(
+                "value run exceeds decoded chunk".to_string(),
+            ));
+        }
+        let stride = self.chunk_shape[axis + 1..].iter().product::<usize>();
+        let last = offset + (n - 1) * stride;
+        let start = checked_chunk_byte_range(offset, width, self.chunk_bytes.len())?.start;
+        let end = checked_chunk_byte_range(last, width, self.chunk_bytes.len())?.end;
+        Ok(self.chunk_bytes[start..end]
+            .chunks(stride * width)
+            .map(move |sample| &sample[..width]))
+    }
+
     fn value_cell_at_cursor(&self) -> ZarrFdwResult<Option<Cell>> {
         let dt = self.dtype.expect("dtype set in begin_scan");
         let offset = checked_flat_offset(&self.sub_idx, &self.chunk_shape)?;
         let byte_range = checked_chunk_byte_range(offset, dt.itemsize(), self.chunk_bytes.len())?;
-        let raw_value = &self.chunk_bytes[byte_range];
+        self.decode_value(dt, &self.chunk_bytes[byte_range])
+    }
+
+    fn decode_value(&self, dt: DType, raw_value: &[u8]) -> ZarrFdwResult<Option<Cell>> {
         match &self.scientific_decoder {
             Some(decoder) => Ok(decoder.decode(raw_value)?.map(Cell::F64)),
             None => Ok(Some(Self::value_cell(dt, raw_value)?)),
@@ -1624,18 +1798,27 @@ impl ZarrFdw {
             .ok_or_else(|| {
                 ZarrFdwError::InvalidMetadata(format!("coordinate index overflow on axis {axis}"))
             })?;
-        let coords = self.coords[axis].as_deref().ok_or_else(|| {
-            ZarrFdwError::InvalidMetadata(format!(
-                "coordinate '{}' is required for row output or predicate evaluation but was not loaded",
-                self.axes[axis]
-            ))
-        })?;
-        let coord = *coords.get(global).ok_or_else(|| {
-            ZarrFdwError::InvalidMetadata(format!(
-                "coordinate index {global} is outside axis {axis} length {}",
-                coords.len()
-            ))
-        })?;
+        let coord = if let Some(fixed) = self.fixed_time.as_ref().filter(|t| t.axis == axis) {
+            if fixed.index != global {
+                return Err(ZarrFdwError::InvalidMetadata(
+                    "time cursor outside the selected coordinate".to_string(),
+                ));
+            }
+            fixed.raw
+        } else {
+            let coords = self.coords[axis].as_deref().ok_or_else(|| {
+                ZarrFdwError::InvalidMetadata(format!(
+                    "coordinate '{}' is required for row output or predicate evaluation but was not loaded",
+                    self.axes[axis]
+                ))
+            })?;
+            *coords.get(global).ok_or_else(|| {
+                ZarrFdwError::InvalidMetadata(format!(
+                    "coordinate index {global} is outside axis {axis} length {}",
+                    coords.len()
+                ))
+            })?
+        };
         if self.axis_roles[axis] == DimensionRole::Time {
             let micros = self.time_spec.raw_to_pg_micros(coord)?;
             let timestamp = TimestampWithTimeZone::try_from(micros)
@@ -2146,13 +2329,7 @@ impl ZarrFdw {
         require_exact_decoded_len(&object_key, decoded.len(), expected)?;
         self.metrics
             .record_decoded_bytes(ReadKind::Data, decoded.len(), synthesized_fill);
-        self.chunk_bytes.clear();
-        self.chunk_bytes.try_reserve_exact(expected).map_err(|_| {
-            ZarrFdwError::InvalidMetadata(format!(
-                "could not allocate a decoded chunk of {expected} bytes"
-            ))
-        })?;
-        self.chunk_bytes.extend_from_slice(&decoded[..expected]);
+        self.chunk_bytes = decoded;
         self.chunk_shape = storage_shape;
 
         // within-chunk index window for this chunk
@@ -2214,7 +2391,7 @@ impl ZarrFdw {
         Ok(())
     }
 
-    fn reduce_current_cell(&mut self) -> ZarrFdwResult<()> {
+    fn reduce_current_cell(&mut self, values: &mut Vec<Option<Cell>>) -> ZarrFdwResult<()> {
         let aggregate_started = Instant::now();
         let decode_started = Instant::now();
         let value_cell = self.value_cell_at_cursor()?;
@@ -2235,28 +2412,93 @@ impl ZarrFdw {
             return Ok(());
         }
 
-        let values = self
-            .aggregate_defs
-            .iter()
-            .map(|aggregate| {
-                aggregate
-                    .column
-                    .as_ref()
-                    .map(|column| self.column_cell_at_cursor(&column.name, value_cell.as_ref()))
-                    .transpose()
-                    .map(Option::flatten)
-            })
-            .collect::<ZarrFdwResult<Vec<_>>>()?;
-        let value_refs = values.iter().map(Option::as_ref).collect::<Vec<_>>();
+        values.clear();
+        for aggregate in &self.aggregate_defs {
+            values.push(match &aggregate.column {
+                Some(column) => self.column_cell_at_cursor(&column.name, value_cell.as_ref())?,
+                None => None,
+            });
+        }
         self.aggregate_reducer
             .as_mut()
             .expect("aggregate reducer set in begin_aggregate_scan")
-            .observe(&value_refs)?;
+            .observe_inputs(values.iter().map(Option::as_ref))?;
         self.metrics.record_cells(1, Some(1));
         self.metrics
             .record_aggregate_time(aggregate_started.elapsed());
         self.advance_cursor();
         Ok(())
+    }
+
+    /// Unfiltered value reductions can consume contiguous runs along the
+    /// innermost axis. Stop at row boundaries to skip physical edge padding.
+    fn reduce_value_chunks(&mut self) -> ZarrFdwResult<()> {
+        let dtype = self.dtype.expect("dtype set in begin_scan");
+        let width = dtype.itemsize();
+        let last = self.rank - 1;
+        let count_only = self.scientific_decoder.is_none()
+            && self
+                .aggregate_defs
+                .iter()
+                .all(|agg| agg.kind == AggregateKind::Count);
+        let mut values = Vec::new();
+        while self.ensure_cell_ready()? {
+            self.process_pending_interrupt()?;
+            let started = Instant::now();
+            let rows = if count_only {
+                // load_chunk has already checked the codec, bytes and fill.
+                // The product is bounded by the validated physical chunk size.
+                let cells = self
+                    .sub_lo
+                    .iter()
+                    .zip(&self.sub_hi)
+                    .map(|(lo, hi)| hi - lo + 1)
+                    .product::<usize>();
+                self.aggregate_reducer.as_mut().unwrap().count_rows(cells)?;
+                self.pending = false;
+                cells
+            } else {
+                let n =
+                    (self.sub_hi[last] - self.sub_idx[last] + 1).min(SELECTOR_INTERRUPT_POLL_CELLS);
+                values.clear();
+                for raw in self.value_run_at_cursor(width, last, n)? {
+                    values.push(self.decode_value(dtype, raw)?);
+                }
+                self.metrics.record_decoding_time(started.elapsed());
+                self.aggregate_reducer
+                    .as_mut()
+                    .unwrap()
+                    .observe_values(&values)?;
+                self.sub_idx[last] += n - 1;
+                self.advance_cursor();
+                n
+            };
+            self.metrics.record_cells(rows, Some(rows));
+            self.metrics.record_aggregate_time(started.elapsed());
+        }
+        Ok(())
+    }
+
+    /// EXPLAIN sees only a Function Scan for the batch SRF. Expose the
+    /// cumulative I/O counters at DEBUG1, never paths, coordinates or keys.
+    /// chunks_selected belongs to the last window, so omit it here.
+    pub(super) fn report_batch_io(&self) {
+        let m = self.metrics_snapshot();
+        pgrx::debug1!(
+            "pg_zarr batch {}",
+            serde_json::json!({
+                "backend": self.store.backend_label(),
+                "gets": m.total_get_calls(),
+                "metadata_gets": m.metadata_get_calls,
+                "coordinate_gets": m.coordinate_get_calls,
+                "data_gets": m.data_get_calls,
+                "encoded_bytes": m.total_encoded_bytes(),
+                "data_bytes": m.data_encoded_bytes,
+                "chunks_present": m.chunks_present,
+                "chunks_missing": m.chunks_missing,
+                "cells_examined": m.logical_cells_examined,
+            })
+        );
     }
 
     fn metrics_snapshot(&self) -> ZarrScanMetrics {
@@ -2344,8 +2586,27 @@ impl ZarrFdw {
             return Ok(None);
         }
 
-        while self.ensure_selected_cell_ready()? {
-            self.reduce_current_cell()?;
+        let value_only = self.aggregate_defs.iter().all(|agg| {
+            agg.column
+                .as_ref()
+                .is_none_or(|col| !self.axes.contains(&col.name))
+        });
+        if value_only
+            && self.aggregate_quals.is_empty()
+            && self.dimension_selectors.is_empty()
+            && self.bound_call_dimension_selectors.is_empty()
+        {
+            self.reduce_value_chunks()?;
+        } else {
+            let mut values = Vec::with_capacity(self.aggregate_defs.len());
+            let mut processed = 0usize;
+            while self.ensure_selected_cell_ready()? {
+                self.reduce_current_cell(&mut values)?;
+                processed += 1;
+                if processed.is_multiple_of(SELECTOR_INTERRUPT_POLL_CELLS) {
+                    self.process_pending_interrupt()?;
+                }
+            }
         }
 
         let results = self
@@ -2482,27 +2743,82 @@ fn select_array_metadata_document(
     }
 }
 
+/// The explicit v2 snapshot is authoritative, including missing keys.
+/// Never mix loose metadata from another generation into an opted-in scan.
+#[derive(Clone, Copy)]
+enum MetadataSource<'a> {
+    Direct { store: &'a ZarrStore, window: usize },
+    Snapshot(&'a ConsolidatedV2),
+}
+
+impl<'a> MetadataSource<'a> {
+    fn for_scan(
+        store: &'a ZarrStore,
+        snapshot: Option<&'a ConsolidatedV2>,
+        concurrent_reads: usize,
+        inflight_bytes: usize,
+    ) -> Self {
+        // Each optional document could use the entire object limit.
+        let window = concurrent_reads
+            .min(inflight_bytes / MAX_METADATA_OBJECT_BYTES)
+            .max(1);
+        snapshot.map_or(Self::Direct { store, window }, Self::Snapshot)
+    }
+}
+
 fn read_optional_metadata_object(
-    store: &ZarrStore,
+    source: MetadataSource<'_>,
     metrics: &mut ZarrScanMetrics,
     key: &str,
 ) -> ZarrFdwResult<Option<Vec<u8>>> {
+    let store = match source {
+        MetadataSource::Snapshot(snapshot) => return Ok(snapshot.get(key)),
+        MetadataSource::Direct { store, .. } => store,
+    };
     let bytes = store.get_object_optional_sync(key, MAX_METADATA_OBJECT_BYTES)?;
     metrics.record_remote_get(ReadKind::Metadata, bytes.as_ref().map(Vec::len));
     Ok(bytes)
 }
 
+/// Probe the mutually exclusive format markers together. Only request
+/// documents that would also be read on the sequential path. In particular,
+/// a v3 node must never trigger a speculative v2 attributes request.
+fn read_format_markers<const N: usize>(
+    source: MetadataSource<'_>,
+    metrics: &mut ZarrScanMetrics,
+    keys: [String; N],
+) -> ZarrFdwResult<[Option<Vec<u8>>; N]> {
+    let mut objects = std::array::from_fn(|_| None);
+    if let MetadataSource::Direct { store, window } = source
+        && window > 1
+    {
+        for (slots, group) in objects.chunks_mut(window).zip(keys.chunks(window)) {
+            let results =
+                store.get_object_window(group.iter().cloned(), MAX_METADATA_OBJECT_BYTES)?;
+            for (slot, (_, bytes)) in slots.iter_mut().zip(results) {
+                metrics.record_remote_get(ReadKind::Metadata, bytes.as_ref().map(Vec::len));
+                *slot = bytes;
+            }
+        }
+    } else {
+        for (slot, key) in objects.iter_mut().zip(keys) {
+            *slot = read_optional_metadata_object(source, metrics, &key)?;
+        }
+    }
+    Ok(objects)
+}
+
 /// Read and normalize exactly one array node without exposing format-specific
 /// metadata to the scan executor.
 fn read_array_node(
-    store: &ZarrStore,
+    source: MetadataSource<'_>,
     metrics: &mut ZarrScanMetrics,
     array_path: &str,
+    validated_sibling: Option<(&str, ZarrFormat)>,
 ) -> ZarrFdwResult<ArrayNode> {
     let v3_key = join_key(array_path, "zarr.json");
     let v2_key = join_key(array_path, ".zarray");
-    let v3 = read_optional_metadata_object(store, metrics, &v3_key)?;
-    let v2 = read_optional_metadata_object(store, metrics, &v2_key)?;
+    let [v3, v2] = read_format_markers(source, metrics, [v3_key, v2_key])?;
 
     let node = match select_array_metadata_document(array_path, v3, v2)? {
         ArrayMetadataDocument::V3(bytes) => match parse_v3_node(&bytes)? {
@@ -2513,25 +2829,34 @@ fn read_array_node(
         },
         ArrayMetadataDocument::V2(bytes) => {
             let attributes =
-                read_array_attributes_optional(store, metrics, array_path)?.unwrap_or_default();
+                read_array_attributes_optional(source, metrics, array_path)?.unwrap_or_default();
             parse_v2_array(&bytes, attributes)
         }
     }?;
-    validate_array_ancestors(store, metrics, array_path, node.format)?;
+    // Coordinate nodes share exactly the value array's ancestors. Reuse
+    // that proof only within this scan, for siblings of the same format.
+    // A root array has no ancestors and cannot establish this invariant.
+    let already_checked = validated_sibling.is_some_and(|(path, format)| {
+        !path.is_empty()
+            && format == node.format
+            && array_parent_path(path) == array_parent_path(array_path)
+    });
+    if !already_checked {
+        validate_array_ancestors(source, metrics, array_path, node.format)?;
+    }
     Ok(node)
 }
 
 fn read_ome_group_attributes(
-    store: &ZarrStore,
+    source: MetadataSource<'_>,
     metrics: &mut ZarrScanMetrics,
     group_path: &str,
 ) -> ZarrFdwResult<Map<String, JsonValue>> {
     let v3_key = join_key(group_path, "zarr.json");
     let v2_group_key = join_key(group_path, ".zgroup");
     let v2_array_key = join_key(group_path, ".zarray");
-    let v3 = read_optional_metadata_object(store, metrics, &v3_key)?;
-    let v2_group = read_optional_metadata_object(store, metrics, &v2_group_key)?;
-    let v2_array = read_optional_metadata_object(store, metrics, &v2_array_key)?;
+    let [v3, v2_group, v2_array] =
+        read_format_markers(source, metrics, [v3_key, v2_group_key, v2_array_key])?;
     if v2_group.is_some() || v2_array.is_some() {
         return Err(ZarrFdwError::InvalidMetadata(format!(
             "OME-Zarr group '{}' must be a Zarr v3 group",
@@ -2565,7 +2890,7 @@ fn read_ome_group_attributes(
             )));
         }
     };
-    validate_array_ancestors(store, metrics, group_path, ZarrFormat::V3)?;
+    validate_array_ancestors(source, metrics, group_path, ZarrFormat::V3)?;
     Ok(group.attributes)
 }
 
@@ -2587,7 +2912,7 @@ fn array_ancestor_paths(array_path: &str) -> Vec<String> {
 }
 
 fn validate_array_ancestors(
-    store: &ZarrStore,
+    source: MetadataSource<'_>,
     metrics: &mut ZarrScanMetrics,
     array_path: &str,
     format: ZarrFormat,
@@ -2596,9 +2921,8 @@ fn validate_array_ancestors(
         let v3_key = join_key(&ancestor, "zarr.json");
         let v2_group_key = join_key(&ancestor, ".zgroup");
         let v2_array_key = join_key(&ancestor, ".zarray");
-        let v3 = read_optional_metadata_object(store, metrics, &v3_key)?;
-        let v2_group = read_optional_metadata_object(store, metrics, &v2_group_key)?;
-        let v2_array = read_optional_metadata_object(store, metrics, &v2_array_key)?;
+        let [v3, v2_group, v2_array] =
+            read_format_markers(source, metrics, [v3_key, v2_group_key, v2_array_key])?;
         if v2_array.is_some() {
             return Err(ZarrFdwError::InvalidMetadata(format!(
                 "ancestor '{}' is an array, expected a group",
@@ -2643,13 +2967,13 @@ fn validate_array_ancestors(
 }
 
 fn validate_ome_hierarchy_versions(
-    store: &ZarrStore,
+    source: MetadataSource<'_>,
     metrics: &mut ZarrScanMetrics,
     array_path: &str,
 ) -> ZarrFdwResult<()> {
     for ancestor in array_ancestor_paths(array_path) {
         let key = join_key(&ancestor, "zarr.json");
-        let bytes = read_optional_metadata_object(store, metrics, &key)?.ok_or_else(|| {
+        let bytes = read_optional_metadata_object(source, metrics, &key)?.ok_or_else(|| {
             ZarrFdwError::InvalidMetadata(format!(
                 "OME-Zarr array '{array_path}' requires explicit zarr.json metadata on ancestor group '{}'",
                 if ancestor.is_empty() { "/" } else { &ancestor }
@@ -2681,17 +3005,20 @@ fn codec_pipeline_for_execution(meta: &ArrayMeta) -> ZarrFdwResult<CodecPipeline
 }
 
 fn read_coordinate_metadata(
-    store: &ZarrStore,
+    source: MetadataSource<'_>,
     metrics: &mut ZarrScanMetrics,
-    prefix: &str,
+    value_path: &str,
+    value_format: ZarrFormat,
     name: &str,
     expected_length: u64,
 ) -> ZarrFdwResult<(ArrayNode, Option<f64>)> {
-    let dir = join_key(prefix, name);
+    let dir = join_key(array_parent_path(value_path), name);
     let node =
-        read_array_node(store, metrics, &dir).map_err(|e| ZarrFdwError::CoordinateReadError {
-            axis: name.to_string(),
-            error: format!("coordinate array metadata: {e}"),
+        read_array_node(source, metrics, &dir, Some((value_path, value_format))).map_err(|e| {
+            ZarrFdwError::CoordinateReadError {
+                axis: name.to_string(),
+                error: format!("coordinate array metadata: {e}"),
+            }
         })?;
     let meta = &node.meta;
     meta.validate_coordinate()
@@ -2763,6 +3090,7 @@ fn read_coordinate_values(
     name: &str,
     coordinate: &ArrayNode,
     fill_value: Option<f64>,
+    only_index: Option<usize>,
 ) -> ZarrFdwResult<Vec<f64>> {
     let dir = join_key(prefix, name);
     let meta = &coordinate.meta;
@@ -2808,32 +3136,51 @@ fn read_coordinate_values(
             axis: name.to_string(),
             error: "coordinate chunk count exceeds this platform's index capacity".to_string(),
         })?;
+    let (first, stop, capacity) = match only_index {
+        Some(index) if index < coordinate_len => {
+            let chunk = index / chunk_len;
+            (chunk, chunk + 1, chunk_len.min(coordinate_len))
+        }
+        Some(index) => {
+            return Err(ZarrFdwError::CoordinateReadError {
+                axis: name.to_string(),
+                error: format!("coordinate index {index} outside length {coordinate_len}"),
+            });
+        }
+        None => (0, chunk_count, coordinate_len),
+    };
     let mut values = Vec::new();
     values
-        .try_reserve_exact(coordinate_len)
+        .try_reserve_exact(capacity)
         .map_err(|_| ZarrFdwError::CoordinateReadError {
             axis: name.to_string(),
-            error: format!("could not allocate {coordinate_len} coordinate values"),
+            error: format!("could not allocate {capacity} coordinate values"),
         })?;
-    for chunk_index in 0..chunk_count {
-        let ci = u64::try_from(chunk_index).map_err(|_| ZarrFdwError::CoordinateReadError {
-            axis: name.to_string(),
-            error: "coordinate chunk index exceeds the Zarr u64 index capacity".to_string(),
-        })?;
-        let encoded_limit = codec.encoded_read_limit(expected_bytes)?;
+    let encoded_limit = codec.encoded_read_limit(expected_bytes)?;
+    let direct_limit = encoded_limit.min(fdw.max_inflight_bytes);
+    let window = fdw
+        .max_concurrent_reads
+        .min(fdw.max_inflight_bytes / direct_limit);
+    let mut ready = Vec::new().into_iter();
+    for chunk_index in first..stop {
         let (object_key, encoded) = match &meta.storage_layout {
             StorageLayout::Direct => {
-                let chunk = chunk_key(&meta.chunk_key_encoding, &[ci]);
-                let object_key = join_key(&dir, &chunk);
-                let encoded = fdw
-                    .store
-                    .get_object_optional_sync(&object_key, encoded_limit)?;
+                if ready.len() == 0 {
+                    // Never prefetch past the requested coordinate window.
+                    let end = stop.min(chunk_index + window);
+                    let keys = (chunk_index..end).map(|index| {
+                        let chunk = chunk_key(&meta.chunk_key_encoding, &[index as u64]);
+                        join_key(&dir, &chunk)
+                    });
+                    ready = fdw.store.get_object_window(keys, direct_limit)?.into_iter();
+                }
+                let (object_key, encoded) = ready.next().expect("nonempty coordinate window");
                 fdw.metrics
                     .record_remote_get(ReadKind::Coordinate, encoded.as_ref().map(Vec::len));
                 (object_key, encoded)
             }
             StorageLayout::Sharded(config) => {
-                let address = config.chunk_address(&[ci])?;
+                let address = config.chunk_address(&[chunk_index as u64])?;
                 let shard_key = join_key(
                     &dir,
                     &chunk_key(&meta.chunk_key_encoding, &address.shard_indices),
@@ -2977,16 +3324,14 @@ fn read_coordinate_values(
 }
 
 fn read_array_attributes_optional(
-    store: &ZarrStore,
+    source: MetadataSource<'_>,
     metrics: &mut ZarrScanMetrics,
     array_dir: &str,
 ) -> ZarrFdwResult<Option<Map<String, JsonValue>>> {
     let key = join_key(array_dir, ".zattrs");
-    let Some(bytes) = store.get_object_optional_sync(&key, MAX_METADATA_OBJECT_BYTES)? else {
-        metrics.record_remote_get(ReadKind::Metadata, None);
+    let Some(bytes) = read_optional_metadata_object(source, metrics, &key)? else {
         return Ok(None);
     };
-    metrics.record_remote_get(ReadKind::Metadata, Some(bytes.len()));
     let value = serde_json::from_slice::<JsonValue>(&bytes).map_err(|error| {
         ZarrFdwError::InvalidMetadata(format!("could not parse '{key}': {error}"))
     })?;
@@ -3005,6 +3350,32 @@ fn parse_boolean_option(name: &str, value: &str) -> ZarrFdwResult<bool> {
             message: "must be 'true' or 'false'".to_string(),
         }),
     }
+}
+
+fn consolidated_option(options: &HashMap<String, String>, multiscale: bool) -> ZarrFdwResult<bool> {
+    let enabled = boolean_table_option(options, OPT_CONSOLIDATED_V2)?;
+    if enabled && multiscale {
+        return Err(ZarrFdwError::InvalidOptionValue {
+            option: OPT_CONSOLIDATED_V2.to_string(),
+            message: "cannot be combined with OME multiscale selection".to_string(),
+        });
+    }
+    Ok(enabled)
+}
+
+fn spatial_srid_option(options: &HashMap<String, String>) -> ZarrFdwResult<Option<i32>> {
+    options
+        .get(OPT_SPATIAL_SRID)
+        .map(|raw| {
+            raw.parse::<i32>()
+                .ok()
+                .filter(|n| *n > 0 && raw.bytes().all(|b| b.is_ascii_digit()))
+                .ok_or_else(|| ZarrFdwError::InvalidOptionValue {
+                    option: OPT_SPATIAL_SRID.to_string(),
+                    message: "expected a positive integer SRID".to_string(),
+                })
+        })
+        .transpose()
 }
 
 fn boolean_table_option(options: &HashMap<String, String>, name: &str) -> ZarrFdwResult<bool> {
@@ -3125,6 +3496,8 @@ impl ForeignDataWrapper<ZarrFdwError> for ZarrFdw {
             array_dir: String::new(),
             axes: Vec::new(),
             array_attributes: Map::new(),
+            spatial_srid: None,
+            consolidated: None,
             selected_ome_level: None,
             axis_roles: Vec::new(),
             rank: 0,
@@ -3134,6 +3507,8 @@ impl ForeignDataWrapper<ZarrFdwError> for ZarrFdw {
             scientific_decoder: None,
             fill_bytes: None,
             coords: Vec::new(),
+            zonal_scan: false,
+            fixed_time: None,
             selection: Selection::default(),
             dimension_selectors: BoundDimensionSelectors::default(),
             call_dimension_selectors: DimensionSelectors::default(),
@@ -3244,6 +3619,9 @@ impl ForeignDataWrapper<ZarrFdwError> for ZarrFdw {
                 shard_index_cache_entries: self.shard_index_cache.len(),
                 shard_index_cache_resident_bytes: self.shard_index_cache.resident_bytes(),
             });
+        if self.consolidated.is_some() {
+            properties.push(ExplainProperty::text("Zarr Metadata Source", ".zmetadata"));
+        }
         if let Some(level) = &self.selected_ome_level {
             properties.push(ExplainProperty::text(
                 "Zarr OME Group",
@@ -3355,22 +3733,47 @@ impl ForeignDataWrapper<ZarrFdwError> for ZarrFdw {
             options.contains_key(OPT_TIME_UNIT),
             options.contains_key(OPT_TIME_ORIGIN),
         )?;
+        self.spatial_srid = spatial_srid_option(options)?;
         let decode_cf = boolean_table_option(options, OPT_DECODE_CF)?;
 
         let multiscale_selection = multiscale_selection_options(options)?;
+        self.consolidated = if consolidated_option(options, multiscale_selection.is_some())? {
+            let bytes = read_optional_metadata_object(
+                MetadataSource::Direct {
+                    store: &self.store,
+                    window: 1,
+                },
+                &mut self.metrics,
+                ".zmetadata",
+            )?
+            .ok_or_else(|| {
+                ZarrFdwError::InvalidMetadata(
+                    "consolidated_v2 requires .zmetadata at the store root".to_string(),
+                )
+            })?;
+            Some(ConsolidatedV2::parse(&bytes)?)
+        } else {
+            None
+        };
+        let source = MetadataSource::for_scan(
+            &self.store,
+            self.consolidated.as_ref(),
+            self.max_concurrent_reads,
+            self.max_inflight_bytes,
+        );
         let (value_node, dataset, coordinate_nodes, coordinate_fill_values, selected_ome_level) =
             if let Some(selection) = multiscale_selection {
                 let group_attributes =
-                    read_ome_group_attributes(&self.store, &mut self.metrics, &selection.group)?;
+                    read_ome_group_attributes(source, &mut self.metrics, &selection.group)?;
                 let level = resolve_ome_05_level(
                     &selection.group,
                     &group_attributes,
                     selection.index,
                     selection.level,
                 )?;
-                validate_ome_hierarchy_versions(&self.store, &mut self.metrics, &level.array_path)?;
+                validate_ome_hierarchy_versions(source, &mut self.metrics, &level.array_path)?;
                 let value_node =
-                    read_array_node(&self.store, &mut self.metrics, &level.array_path)?;
+                    read_array_node(source, &mut self.metrics, &level.array_path, None)?;
                 validate_optional_ome_05_attributes(
                     &level.array_path,
                     Some(&value_node.attributes),
@@ -3393,18 +3796,18 @@ impl ForeignDataWrapper<ZarrFdwError> for ZarrFdw {
                     .get(OPT_ARRAY_GROUP)
                     .map(|path| path.trim_matches('/').to_string())
                     .unwrap_or_default();
-                let value_node = read_array_node(&self.store, &mut self.metrics, &array_dir)?;
+                let value_node = read_array_node(source, &mut self.metrics, &array_dir, None)?;
                 value_node.meta.validate()?;
                 let dimension_names = named_dimensions(&value_node, &array_dir)?;
-                let coordinate_parent = array_parent_path(&array_dir);
                 let mut coordinate_nodes = Vec::with_capacity(dimension_names.len());
                 let mut coordinate_fill_values = Vec::with_capacity(dimension_names.len());
                 let mut aligned_nodes = Vec::with_capacity(dimension_names.len());
                 for (name, &length) in dimension_names.iter().zip(value_node.meta.shape.iter()) {
                     let (coordinate, fill_value) = read_coordinate_metadata(
-                        &self.store,
+                        source,
                         &mut self.metrics,
-                        coordinate_parent,
+                        &array_dir,
+                        value_node.format,
                         name,
                         length,
                     )?;
@@ -3550,13 +3953,47 @@ impl ForeignDataWrapper<ZarrFdwError> for ZarrFdw {
                         ))
                     })?;
                     validate_coordinate_decoding_attributes(dimension.name(), &node.attributes)?;
-                    read_coordinate_values(
+                    // Only a physical index fixes the time without comparing
+                    // coordinate values. Preserve full reads for mixed selectors,
+                    // sharded vectors and queries that need time for pruning.
+                    let fixed_index = if self.zonal_scan
+                        && time_axis == Some(axis)
+                        && quals.is_empty()
+                        && matches!(node.meta.storage_layout, StorageLayout::Direct)
+                        && !bound_dimension_selectors.requires_coordinate(axis)
+                        && !bound_call_dimension_selectors.requires_coordinate(axis)
+                    {
+                        bound_call_dimension_selectors
+                            .exact_index(axis)
+                            .or_else(|| bound_dimension_selectors.exact_index(axis))
+                    } else {
+                        None
+                    };
+                    let values = read_coordinate_values(
                         self,
                         coordinate.parent(),
                         coordinate.name(),
                         node,
                         coordinate_fill_values[axis],
-                    )?
+                        fixed_index,
+                    )?;
+                    if let Some(index) = fixed_index {
+                        let offset = index % node.meta.chunk_extent(0)?;
+                        validate_coordinate_window(dimension.name(), &values, index - offset)?;
+                        self.fixed_time = Some(FixedTime {
+                            axis,
+                            index,
+                            raw: *values.get(offset).ok_or_else(|| {
+                                ZarrFdwError::InvalidMetadata(
+                                    "selected time missing from decoded coordinate chunk"
+                                        .to_string(),
+                                )
+                            })?,
+                        });
+                        coords.push(None);
+                        continue;
+                    }
+                    values
                 }
                 CoordinateSource::Affine { scale, translation } => affine_coordinate_values(
                     dimension.name(),
@@ -3683,12 +4120,16 @@ impl ForeignDataWrapper<ZarrFdwError> for ZarrFdw {
         self.array_dir.clear();
         self.axes.clear();
         self.array_attributes.clear();
+        self.spatial_srid = None;
+        self.consolidated = None;
         self.selected_ome_level = None;
         self.chunk_bytes.clear();
         self.chunk_shape.clear();
         self.chunk_cursor = ChunkIndexCursor::default();
         self.current_chunk.clear();
         self.coords.clear();
+        self.zonal_scan = false;
+        self.fixed_time = None;
         self.selection = Selection::default();
         self.dimension_selectors = BoundDimensionSelectors::default();
         self.call_dimension_selectors = DimensionSelectors::default();
@@ -3736,7 +4177,9 @@ impl ForeignDataWrapper<ZarrFdwError> for ZarrFdw {
                         .filter_map(|option| option.split_once('='))
                         .map(|(name, value)| (name.to_string(), value.to_string()))
                         .collect::<HashMap<_, _>>();
-                    multiscale_selection_options(&table_options)?;
+                    let multiscale = multiscale_selection_options(&table_options)?;
+                    consolidated_option(&table_options, multiscale.is_some())?;
+                    spatial_srid_option(&table_options)?;
                     if let Some(v) = option_value(&options, OPT_TIME_UNIT) {
                         TimeSpec::from_legacy_options(Some(&v), None)?;
                     }
@@ -4072,11 +4515,27 @@ mod unit_tests {
     }
 
     #[test]
+    fn unsigned_cells_widen_without_sign_extension() {
+        assert!(matches!(
+            ZarrFdw::value_cell(DType::U8, &[255]),
+            Ok(Cell::I16(255))
+        ));
+        assert!(matches!(
+            ZarrFdw::value_cell(DType::U16, &[255, 255]),
+            Ok(Cell::I32(65535))
+        ));
+        assert!(ZarrFdw::value_cell(DType::U8, &[]).is_err());
+        assert!(ZarrFdw::value_cell(DType::U16, &[1]).is_err());
+    }
+
+    #[test]
     fn value_dtypes_map_to_exact_postgres_types() {
         let cases = [
             (DType::F32, pg_sys::FLOAT4OID, "real"),
             (DType::F64, pg_sys::FLOAT8OID, "double precision"),
             (DType::I8, pg_sys::CHAROID, r#""char""#),
+            (DType::U8, pg_sys::INT2OID, "smallint"),
+            (DType::U16, pg_sys::INT4OID, "integer"),
             (DType::I16, pg_sys::INT2OID, "smallint"),
             (DType::I32, pg_sys::INT4OID, "integer"),
             (DType::I64, pg_sys::INT8OID, "bigint"),

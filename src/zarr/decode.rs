@@ -1,7 +1,7 @@
 //! Primitive dtype, fill, and raw chunk byte decoding.
 //!
-//! - dtypes: `f4`, `f8`, `i1`, `i2`, `i4`, `i8` (signed little/big endian)
-//! - byte order: `<` little-endian, `>` big-endian
+//! Value arrays support floats, signed integers and Zarr v2 `|u1` / `<u2`.
+//! Coordinate arrays additionally support big-endian and wider unsigned types.
 
 use super::{ZarrFdwError, ZarrFdwResult};
 
@@ -10,6 +10,8 @@ use super::{ZarrFdwError, ZarrFdwResult};
 pub enum DType {
     F32,
     F64,
+    U8,
+    U16,
     I8,
     I16,
     I32,
@@ -25,6 +27,8 @@ impl DType {
         let dt = match (ty, size) {
             ('f', 4) => DType::F32,
             ('f', 8) => DType::F64,
+            ('u', 1) if dtype == "|u1" => DType::U8,
+            ('u', 2) if dtype == "<u2" => DType::U16,
             ('i', 1) => DType::I8,
             ('i', 2) => DType::I16,
             ('i', 4) => DType::I32,
@@ -44,8 +48,8 @@ impl DType {
         match self {
             DType::F32 | DType::I32 => 4,
             DType::F64 | DType::I64 => 8,
-            DType::I8 => 1,
-            DType::I16 => 2,
+            DType::I8 | DType::U8 => 1,
+            DType::I16 | DType::U16 => 2,
         }
     }
 
@@ -53,6 +57,8 @@ impl DType {
         match self {
             DType::F32 => "f4",
             DType::F64 => "f8",
+            DType::U8 => "u1",
+            DType::U16 => "u2",
             DType::I8 => "i1",
             DType::I16 => "i2",
             DType::I32 => "i4",
@@ -74,6 +80,8 @@ pub fn value_bytes_to_f64(dtype: DType, bytes: &[u8]) -> ZarrFdwResult<f64> {
     Ok(match dtype {
         DType::F32 => f32::from_le_bytes(bytes.try_into().map_err(|_| too_short(4))?) as f64,
         DType::F64 => f64::from_le_bytes(bytes.try_into().map_err(|_| too_short(8))?),
+        DType::U8 => u8::from_le_bytes(bytes.try_into().map_err(|_| too_short(1))?) as f64,
+        DType::U16 => u16::from_le_bytes(bytes.try_into().map_err(|_| too_short(2))?) as f64,
         DType::I8 => bytes.first().copied().ok_or_else(|| too_short(1))? as i8 as f64,
         DType::I16 => i16::from_le_bytes(bytes.try_into().map_err(|_| too_short(2))?) as f64,
         DType::I32 => i32::from_le_bytes(bytes.try_into().map_err(|_| too_short(4))?) as f64,
@@ -191,6 +199,10 @@ pub fn fill_value_bytes(dtype: DType, value: &serde_json::Value) -> ZarrFdwResul
             narrowed.to_le_bytes().to_vec()
         }
         DType::F64 => float_fill(dtype.name(), value)?.to_le_bytes().to_vec(),
+        DType::U8 => vec![unsigned_integer_fill(dtype.name(), value, u8::MAX as u64)? as u8],
+        DType::U16 => (unsigned_integer_fill(dtype.name(), value, u16::MAX as u64)? as u16)
+            .to_le_bytes()
+            .to_vec(),
         DType::I8 => (signed_integer_fill(dtype.name(), value, i8::MIN as i64, i8::MAX as i64)?
             as i8)
             .to_le_bytes()
@@ -428,7 +440,11 @@ mod tests {
         assert_eq!(DType::parse("<f4").unwrap(), DType::F32);
         assert_eq!(DType::parse("|i1").unwrap(), DType::I8);
         assert_eq!(DType::parse("<i2").unwrap(), DType::I16);
-        assert!(DType::parse("<u8").is_err());
+        assert_eq!(DType::parse("|u1").unwrap(), DType::U8);
+        assert_eq!(DType::parse("<u2").unwrap(), DType::U16);
+        for unsupported in [">u2", "|u2", "<u4", "<u8", "<u02"] {
+            assert!(DType::parse(unsupported).is_err());
+        }
         assert!(DType::parse(">i4").is_err());
         assert!(DType::parse("<S10").is_err());
     }
@@ -494,6 +510,34 @@ mod tests {
         for (dtype, fill, expected) in cases {
             assert_eq!(fill_value_bytes(dtype, &fill).unwrap(), Some(expected));
         }
+    }
+
+    #[test]
+    fn unsigned_values_and_fills_are_exact_and_range_checked() {
+        use serde_json::json;
+        for (dtype, max, bytes) in [
+            (DType::U8, 255, vec![255]),
+            (DType::U16, 65535, vec![255, 255]),
+        ] {
+            assert_eq!(dtype.itemsize(), bytes.len());
+            assert_eq!(value_bytes_to_f64(dtype, &bytes).unwrap(), f64::from(max));
+            assert!(value_bytes_to_f64(dtype, &bytes[1..]).is_err());
+            assert!(value_bytes_to_f64(dtype, &[0, 1, 2]).is_err());
+            assert_eq!(fill_value_bytes(dtype, &json!(max)).unwrap(), Some(bytes));
+            assert_eq!(
+                fill_value_bytes(dtype, &json!(0)).unwrap(),
+                Some(vec![0; dtype.itemsize()])
+            );
+            assert_eq!(fill_value_bytes(dtype, &json!(null)).unwrap(), None);
+            for invalid in [json!(-1), json!(max + 1), json!(0.5), json!("0")] {
+                assert!(fill_value_bytes(dtype, &invalid).is_err());
+            }
+        }
+        assert_eq!(value_bytes_to_f64(DType::U16, &[1, 128]).unwrap(), 32769.);
+        assert_eq!(
+            fill_value_bytes(DType::U16, &json!(32769)).unwrap(),
+            Some(vec![1, 128])
+        );
     }
 
     #[test]
