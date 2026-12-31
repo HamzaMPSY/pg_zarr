@@ -8,7 +8,7 @@ Use a non-root account with [pg_zarr and PostGIS installed](install.md) for the 
 
 ## Direct HTTPS benchmark
 
-Rebuild and install the extension from this revision before running the [benchmark](https://github.com/HamzaMPSY/pg_zarr/blob/main/examples/earth/https.py). The Zarr servers point directly to public HTTPS roots. PostgreSQL fetches the metadata, coordinates and selected chunks. Each repetition issues fresh queries. There is no local Zarr copy, loopback proxy or fallback. The temporary PostgreSQL instance holds catalog entries and query results.
+Rebuild and install the extension from this revision before running the [benchmark](https://github.com/HamzaMPSY/pg_zarr/blob/main/examples/earth/https.py). By default, the Zarr servers point directly to public HTTPS roots. PostgreSQL fetches the metadata, coordinates and selected chunks. Each repetition issues fresh queries. There is no local Zarr copy, loopback proxy or fallback. The temporary PostgreSQL instance holds catalog entries and query results.
 
 ```sh
 uv run --python 3.11 --script examples/earth/https.py --repeat 3 > remote-results.json
@@ -23,6 +23,36 @@ By default the script runs `radar`, `fields`, `areas` and `weather` with 1,000 f
 - **fields** and **areas** query the [Sentinel-2 L2A red band](https://stac.browser.user.eopf.eodc.eu/collections/sentinel-2-l2a/items/S2C_MSIL2A_20260625T103621_N0512_R008_T31UFU_20260625T140409) at 10 m. The STAC item declares EPSG:32631. The verifier checks both coordinate vectors against that grid. The large polygon and multipart fixture are split at easting 681,920 m, a chunk edge between centers, to respect the ten-million-candidate limit per batch. The output merges counts and sums across the split.
 - Both satellite tests measure raw unsigned digital numbers (DN), including zeros. They do not apply cloud masks or radiometric calibration. These values cannot be interpreted as NDVI or terrain-corrected VV. The [EOPF sample service](https://zarr.eopf.copernicus.eu/services.html) hosts the native Zarr products. The pinned objects may change or expire.
 - **weather** queries [ERA5](https://github.com/google-research/arco-era5) hourly 2 m air temperature in kelvin directly on the geographic grid for the Netherlands and twelve provinces. The start is August 12, 2024 at noon UTC. Select 1–24 hours. These outlines lie east of Greenwich within the source's 0–360° longitude domain.
+
+### Read ERA5 through the S3 client
+
+Use `--weather-backend s3` to read the same public weather objects with
+the anonymous S3 client. The server sends path-style requests over HTTPS
+to Google Cloud Storage. You do not need an AWS account or access keys.
+This switch applies to `series` and `weather`. Sentinel data and the
+independent reference checks always use HTTPS directly.
+
+```sh
+uv run --python 3.11 --script examples/earth/https.py --cases series --hours 24 > https-day.json
+uv run --python 3.11 --script examples/earth/https.py --cases series --hours 24 --weather-backend s3 > s3-day.json
+```
+
+The two reports should agree on all 312 hourly results. Check the
+reported backend and the data requests as well.
+
+```sh
+python3 - <<'PYTHON'
+import json
+
+with open("https-day.json") as direct, open("s3-day.json") as anonymous:
+    a, b = [json.load(f)["layers"][0] for f in (direct, anonymous)]
+if a["regions"] != b["regions"] or len(a["regions"]) != 312:
+    raise SystemExit("Expected 312 matching results")
+for layer in (a, b):
+    scan = layer["runs"][0]["scans"][0]
+    print(scan["backend"], scan["data_gets"], "data GETs", scan["data_bytes"], "bytes")
+PYTHON
+```
 
 For a separate rectangular check in a development database, use the [SQL script](https://github.com/HamzaMPSY/pg_zarr/blob/main/examples/earth/remote.sql). Both commands access the same public Google Cloud Storage objects. The second uses the S3 client with anonymous path-style requests over HTTPS.
 
@@ -191,6 +221,29 @@ These measurements are a baseline from an earlier development build. They used P
 The polygon with a hole covered 12,106,038 centers and the multipart area covered 379. The three combined times were 25.8142, 27.5831 and 26.5968 seconds. Splitting at a column boundary tightened the two envelopes enough to skip two of the nine data chunks intersecting the original envelope. Each ERA5 hour spent 38 of its 39 GETs on metadata and coordinates, including the time axis. The first 12 UTC run took 10.23 seconds. Network latency can vary substantially.
 
 These direct reads and the local examples below use different products, masks and timing boundaries. Compare runs with matching stores, variables, regions and selectors.
+
+### One hour with concurrent coordinate lookups
+
+To see how the reader affects a short query, request one hour for the
+Netherlands and all twelve provinces.
+
+```sh
+uv run --python 3.11 --script examples/earth/https.py --cases series --hours 1 --repeat 5 > one-hour.json
+```
+
+The reader can now [look up two coordinates at once](usage.md#limit-concurrent-reads)
+with the default read limit. Each query still makes 20 requests. Sixteen
+read metadata, three read the coordinate values and one reads the global
+temperature grid. Both builds returned the same 13 results and read
+2,337,744 encoded bytes per query.
+
+We timed eight pairs of queries over HTTPS, alternating which release
+build ran first. The median was **4.05 seconds** on `0d59579` and
+**3.73 seconds** with concurrent coordinate lookups. The new build was
+faster in five of the eight pairs. The timer covered the whole query,
+including fetching results. Network conditions and remote caches can
+affect the outcome. We used two disposable PostgreSQL 14.13 instances
+with PostGIS 3.5.3 on ARM64 macOS, one for each build.
 
 ### How much does one time selection cost?
 

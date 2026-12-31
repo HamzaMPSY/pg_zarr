@@ -23,6 +23,11 @@ FIXTURES = {"e2e.zarr", "e2e-v3.zarr", "e2e-ome-v3.zarr"}
 MODES = {
     "anonymous_only",
     "bad_content_range",
+    "coord_ambiguous",
+    "coord_bad_attrs",
+    "coord_bad_shape",
+    "coord_overlap",
+    "coord_stall",
     "deny_all",
     "mutate_shard",
     "no_etag",
@@ -41,6 +46,11 @@ MODES = {
     "split_time_short",
     "split_time_stall",
     "stall_chunk",
+}
+PAIRED_KEYS = {
+    "prefetch_spatial": ("nested/raw/0.0.0", "nested/raw/0.1.0"),
+    "prefetch_time": ("nested/raw/0.0.0", "nested/raw/1.0.0"),
+    "coord_overlap": ("nested/time/.zarray", "nested/y/.zarray"),
 }
 CASE_PATTERN = re.compile(r"^[A-Za-z0-9_-]+$")
 FORBIDDEN_HEADERS = ("Authorization", "Proxy-Authorization", "Cookie", "Referer")
@@ -90,7 +100,7 @@ def record_object_request(
     if_match: str | None,
     accept_encoding: str | None,
     forbidden: bool,
-) -> None:
+) -> int:
     with STATS_LOCK:
         stats = STATS.setdefault(case, CaseStats())
         stats.object_gets += 1
@@ -102,6 +112,7 @@ def record_object_request(
         stats.accept_encodings[accept_encoding or "<absent>"] += 1
         if forbidden:
             stats.forbidden_header_gets += 1
+        return stats.paths[object_key]
 
 
 def decode_segments(path: str) -> list[str] | None:
@@ -251,7 +262,7 @@ class Handler(BaseHTTPRequestHandler):
         forbidden = any(self.headers.get(name) is not None for name in FORBIDDEN_HEADERS)
         if mode == "anonymous_only" and accept_encoding != "identity":
             forbidden = True
-        record_object_request(
+        attempt = record_object_request(
             case,
             object_key,
             range_header,
@@ -262,6 +273,18 @@ class Handler(BaseHTTPRequestHandler):
 
         if mode == "deny_all":
             self.send_empty(503)
+            return
+        if mode == "coord_stall" and object_key.startswith(
+            ("nested/time/", "nested/y/", "nested/x/")
+        ):
+            # Hold even the normally absent v3 markers until cancellation.
+            time.sleep(5)
+        if mode == "coord_ambiguous" and object_key == "nested/time/zarr.json":
+            self.send_json({})
+            return
+        if mode in {"coord_bad_attrs", "coord_bad_shape"} and object_key == "nested/y/.zarray":
+            # A later transport failure must not hide invalid time metadata.
+            self.send_empty(403)
             return
         if mode == "anonymous_only" and forbidden:
             self.send_empty(400)
@@ -284,6 +307,13 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         body = path.read_bytes()
+        if object_key == "nested/time/.zattrs":
+            if mode == "coord_overlap" and attempt > 1:
+                body = body.replace(b"milliseconds since", b"seconds since")
+            elif mode == "coord_bad_attrs":
+                body = b"[]"
+        if mode == "coord_bad_shape" and object_key == "nested/time/.zarray":
+            body = json.dumps({**json.loads(body), "shape": [3]}).encode()
         if split_time:
             # Expose the two little-endian f64 timestamps as separate objects.
             missing = mode in {"split_time_fill", "split_time_no_fill"}
@@ -348,14 +378,14 @@ class Handler(BaseHTTPRequestHandler):
             self.send_empty(412)
             return
         if range_header is None:
-            # Both data requests must arrive before either can finish. Send
+            # Both requests must arrive before either can finish. Send
             # the second body first, regardless of handler arrival order.
             release = None
-            if mode in {"prefetch_spatial", "prefetch_time"}:
-                second = "nested/raw/1.0.0" if split_data else "nested/raw/0.1.0"
+            if mode in PAIRED_KEYS:
+                first, second = PAIRED_KEYS[mode]
                 with STATS_LOCK:
                     stats = STATS[case]
-                if object_key == "nested/raw/0.0.0":
+                if object_key == first:
                     stats.first_arrived.set()
                     if not stats.second_sent.wait(5):
                         self.send_empty(409)

@@ -140,11 +140,23 @@ Use these optional server settings to control chunk reads and caching.
 Reads are prefetched in deterministic chunk order without background tasks.
 S3 and HTTP(S) use the configured read concurrency. Local stores use one
 effective read at a time while retaining the same byte and cache limits.
-For a remote store, pg_zarr can check the format markers of one node
-concurrently. For example, it can request both `.zarray` and `zarr.json` while
-still rejecting an array that has both. The same request and byte limits apply
-to these checks and to concurrent reads of direct coordinate chunks. Decoding
-follows coordinate order.
+
+Before reading values, pg_zarr checks how each array stores its metadata.
+It can request both `.zarray` and `zarr.json` together. An array with both
+markers is ambiguous and fails the check. For each coordinate, the scan
+requests `.zattrs` only when the markers identify a v2 array.
+
+For an array inside a remote group with named coordinates, the default
+limit of four reads lets pg_zarr check two coordinates at once. For example,
+it can look up time and latitude together, then longitude as soon as a
+slot opens. Each coordinate reserves two request slots and up to 2 MiB
+for metadata. With fewer than four slots or less than 4 MiB available,
+the scan checks one coordinate at a time. The same limits also apply
+when reading coordinate values.
+
+A new query reads the metadata again. If the source changes the time units,
+the next query uses the new units. With [consolidated v2 metadata](#use-a-consolidated-zarr-v2-snapshot),
+the scan reads those units from the snapshot.
 
 If a batch of polygons crosses several map chunks, pg_zarr can start the
 next downloads while it waits for the first one. This applies to a single
