@@ -888,9 +888,19 @@ fn load_foreign_server(server_name: &str) -> ZarrFdwResult<ForeignServer> {
                     option.option_name::text AS option_name,
                     option.option_value::text AS option_value
                FROM pg_catalog.pg_foreign_server AS s
+               JOIN pg_catalog.pg_foreign_data_wrapper AS w ON w.oid = s.srvfdw
+               JOIN pg_catalog.pg_proc AS handler ON handler.oid = w.fdwhandler
+               JOIN pg_catalog.pg_depend AS dep
+                 ON dep.classid = 'pg_catalog.pg_proc'::pg_catalog.regclass
+                AND dep.objid = handler.oid
+                AND dep.refclassid = 'pg_catalog.pg_extension'::pg_catalog.regclass
+                AND dep.deptype = 'e'
+               JOIN pg_catalog.pg_extension AS ext ON ext.oid = dep.refobjid
                LEFT JOIN LATERAL pg_catalog.pg_options_to_table(s.srvoptions) AS option
                  ON true
               WHERE s.srvname = $1
+                AND ext.extname = 'pg_zarr'
+                AND handler.proname = 'zarr_fdw_handler'
                 AND pg_catalog.has_server_privilege(s.oid, 'USAGE')",
             None,
             &[server_name.into()],

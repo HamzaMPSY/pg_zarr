@@ -54,6 +54,12 @@ enum ZarrFdwError {
     #[error("Vault secret referenced by option '{option}' was not found")]
     VaultSecretNotFound { option: String },
 
+    #[error("S3 Zarr stores may only be created or altered by a PostgreSQL superuser")]
+    S3StoreDefinitionRequiresSuperuser,
+
+    #[error("S3 Zarr store foreign server must be owned by a PostgreSQL superuser")]
+    S3StoreOwnerRequiresSuperuser,
+
     #[error("file:// Zarr stores may only be created or altered by a PostgreSQL superuser")]
     FileStoreDefinitionRequiresSuperuser,
 
@@ -155,7 +161,9 @@ enum ZarrFdwError {
 impl From<ZarrFdwError> for ErrorReport {
     fn from(value: ZarrFdwError) -> Self {
         let code = match &value {
-            ZarrFdwError::FileStoreDefinitionRequiresSuperuser
+            ZarrFdwError::S3StoreDefinitionRequiresSuperuser
+            | ZarrFdwError::S3StoreOwnerRequiresSuperuser
+            | ZarrFdwError::FileStoreDefinitionRequiresSuperuser
             | ZarrFdwError::FileStoreOwnerRequiresSuperuser
             | ZarrFdwError::HttpStoreDefinitionRequiresSuperuser
             | ZarrFdwError::HttpStoreOwnerRequiresSuperuser => {

@@ -493,32 +493,26 @@ pub(crate) fn validate_store_definition_privilege(kind: StorageBackendKind) -> Z
         return match kind {
             StorageBackendKind::Local => Err(ZarrFdwError::FileStoreDefinitionRequiresSuperuser),
             StorageBackendKind::Http => Err(ZarrFdwError::HttpStoreDefinitionRequiresSuperuser),
-            StorageBackendKind::S3 => Ok(()),
+            StorageBackendKind::S3 => Err(ZarrFdwError::S3StoreDefinitionRequiresSuperuser),
         };
     }
     Ok(())
 }
 
-fn validate_file_server_owner(server_oid: pg_sys::Oid) -> ZarrFdwResult<()> {
-    if server_oid == pg_sys::Oid::INVALID {
-        return Err(ZarrFdwError::FileStoreOwnerRequiresSuperuser);
+/// Check ownership again at use time because ALTER SERVER OWNER can bypass
+/// option validation. S3 stores may use the backend's AWS credential chain.
+fn validate_server_owner(kind: StorageBackendKind, server_oid: pg_sys::Oid) -> ZarrFdwResult<()> {
+    if server_oid != pg_sys::Oid::INVALID {
+        let server = unsafe { pg_sys::GetForeignServer(server_oid) };
+        if !server.is_null() && unsafe { pg_sys::superuser_arg((*server).owner) } {
+            return Ok(());
+        }
     }
-    let server = unsafe { pg_sys::GetForeignServer(server_oid) };
-    if server.is_null() || !unsafe { pg_sys::superuser_arg((*server).owner) } {
-        return Err(ZarrFdwError::FileStoreOwnerRequiresSuperuser);
-    }
-    Ok(())
-}
-
-fn validate_http_server_owner(server_oid: pg_sys::Oid) -> ZarrFdwResult<()> {
-    if server_oid == pg_sys::Oid::INVALID {
-        return Err(ZarrFdwError::HttpStoreOwnerRequiresSuperuser);
-    }
-    let server = unsafe { pg_sys::GetForeignServer(server_oid) };
-    if server.is_null() || !unsafe { pg_sys::superuser_arg((*server).owner) } {
-        return Err(ZarrFdwError::HttpStoreOwnerRequiresSuperuser);
-    }
-    Ok(())
+    Err(match kind {
+        StorageBackendKind::Local => ZarrFdwError::FileStoreOwnerRequiresSuperuser,
+        StorageBackendKind::Http => ZarrFdwError::HttpStoreOwnerRequiresSuperuser,
+        StorageBackendKind::S3 => ZarrFdwError::S3StoreOwnerRequiresSuperuser,
+    })
 }
 
 struct S3Backend {
@@ -581,11 +575,16 @@ impl ZarrStore {
 
     /// Build the configured store from `CREATE SERVER` options.
     pub fn new(server: &ForeignServer) -> ZarrFdwResult<Self> {
-        // Cannot use create_async_runtime() as the runtime needs multiple threads
-        let rt = tokio::runtime::Runtime::new()
-            .map_err(CreateRuntimeError::FailedToCreateAsyncRuntime)?;
-
         let kind = validate_store_options(&server.options)?;
+        validate_server_owner(kind, server.server_oid)?;
+
+        // Scans multiplex asynchronous requests. Avoid one worker per CPU per
+        // scan on large database hosts, including for local-only queries.
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .map_err(CreateRuntimeError::FailedToCreateAsyncRuntime)?;
         let store_url = require_option("store_url", &server.options)?;
         let backend: Arc<dyn StorageBackend> = match kind {
             StorageBackendKind::S3 => {
@@ -638,15 +637,11 @@ impl ZarrStore {
                     AuthMode::ProviderChain => {
                         Self::build_client(&rt, &server.options, ClientAuth::ProviderChain)
                     }
-                };
+                }?;
                 Arc::new(S3Backend { client, url })
             }
-            StorageBackendKind::Local => {
-                validate_file_server_owner(server.server_oid)?;
-                Arc::new(LocalBackend::new(store_url)?)
-            }
+            StorageBackendKind::Local => Arc::new(LocalBackend::new(store_url)?),
             StorageBackendKind::Http => {
-                validate_http_server_owner(server.server_oid)?;
                 let allow_insecure_http = boolean_option(&server.options, HTTP_INSECURE_OPTION)?;
                 Arc::new(HttpBackend::new(store_url, allow_insecure_http)?)
             }
@@ -679,10 +674,47 @@ impl ZarrStore {
         Ok(())
     }
 
-    fn build_client(rt: &Runtime, opts: &HashMap<String, String>, auth: ClientAuth) -> s3::Client {
+    fn build_client(
+        rt: &Runtime,
+        opts: &HashMap<String, String>,
+        auth: ClientAuth,
+    ) -> ZarrFdwResult<s3::Client> {
         let region = require_option_or("aws_region", opts, "us-east-1");
         let mut config_loader = aws_config::defaults(BehaviorVersion::latest())
             .region(s3::config::Region::new(region.to_string()));
+        // The native certificate loader calls Security.framework in a forked
+        // PostgreSQL backend. On macOS that can crash even for an HTTP S3
+        // endpoint. Load PEM roots directly and keep TLS verification enabled.
+        #[cfg(target_os = "macos")]
+        {
+            use aws_smithy_http_client::{
+                Builder,
+                tls::{Provider, TlsContext, TrustStore, rustls_provider::CryptoMode},
+            };
+
+            let path = std::env::var_os("SSL_CERT_FILE")
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| "/etc/ssl/cert.pem".into());
+            let pem = std::fs::read(path).map_err(|_| {
+                ZarrFdwError::InvalidAuthenticationOptions(
+                    "cannot read S3 TLS certificate bundle (SSL_CERT_FILE or /etc/ssl/cert.pem)"
+                        .into(),
+                )
+            })?;
+            let tls = TlsContext::builder()
+                .with_trust_store(TrustStore::empty().with_pem_certificate(pem))
+                .build()
+                .map_err(|_| {
+                    ZarrFdwError::InvalidAuthenticationOptions(
+                        "cannot configure the S3 TLS certificate bundle".into(),
+                    )
+                })?;
+            let client = Builder::new()
+                .tls_provider(Provider::rustls(CryptoMode::AwsLc))
+                .tls_context(tls)
+                .build_https();
+            config_loader = config_loader.http_client(client);
+        }
         config_loader = match auth {
             ClientAuth::Anonymous => config_loader.no_credentials(),
             ClientAuth::Static {
@@ -706,7 +738,7 @@ impl ZarrStore {
         let path_style_url = opts.get("path_style_url").map(|s| s.as_str()) == Some("true");
         let mut s3_config_builder = s3::config::Builder::from(&config);
         s3_config_builder = s3_config_builder.force_path_style(path_style_url);
-        s3::Client::from_conf(s3_config_builder.build())
+        Ok(s3::Client::from_conf(s3_config_builder.build()))
     }
 
     /// Fetch a full object by key (relative to the store root), returning

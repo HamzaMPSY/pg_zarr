@@ -14,7 +14,7 @@ import time
 from urllib.parse import unquote, urlsplit
 
 
-HOST = "0.0.0.0"
+HOST = "127.0.0.1"
 PORT = 8787
 FIXTURE_ROOT = Path(os.environ.get("ZARR_HTTP_FIXTURE_ROOT", "/fixtures")).resolve()
 FIXTURES = {"e2e.zarr", "e2e-v3.zarr", "e2e-ome-v3.zarr"}
@@ -147,6 +147,13 @@ class ZarrHttpServer(ThreadingHTTPServer):
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+
+    def handle(self) -> None:
+        # Timeout and oversize tests intentionally abandon the connection.
+        try:
+            super().handle()
+        except (ConnectionResetError, BrokenPipeError):
+            pass
 
     def log_message(self, _format: str, *_args: object) -> None:
         return

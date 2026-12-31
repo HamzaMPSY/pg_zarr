@@ -598,8 +598,70 @@ mod tests {
         );
     }
 
-    // DDL-only smoke test. The MinIO-backed cases below cover actual scans
-    // against the fixture seeded by .ci/docker-compose-native.yaml.
+    #[pg_test]
+    fn zarr_registered_wrapper_reads_without_additional_ddl() {
+        let url = local_fixture_url("e2e.zarr");
+        Spi::run(&format!(
+            "CREATE SERVER registered_zarr FOREIGN DATA WRAPPER zarr_fdw
+                OPTIONS (store_url '{url}')"
+        ))
+        .unwrap();
+        create_local_time_y_x_table("registered_cube", "registered_zarr", "nested/raw", false);
+        assert_eq!(
+            Spi::get_one::<i64>("SELECT count(*) FROM registered_cube").unwrap(),
+            Some(60)
+        );
+        assert_eq!(
+            Spi::get_one::<i64>(
+                "SELECT zarr_format FROM zarr_inspect('registered_zarr') WHERE path = 'nested/raw'"
+            )
+            .unwrap(),
+            Some(2)
+        );
+    }
+
+    #[pg_test]
+    fn zarr_inspection_requires_an_extension_owned_handler() {
+        Spi::run(
+            "CREATE FOREIGN DATA WRAPPER other_fdw NO HANDLER NO VALIDATOR;
+                  CREATE SERVER other_store FOREIGN DATA WRAPPER other_fdw",
+        )
+        .unwrap();
+        for function in ["zarr_inspect", "zarr_multiscales"] {
+            let error = capture_query_error(&format!("SELECT * FROM {function}('other_store')"));
+            assert!(
+                error.contains("foreign server 'other_store' does not exist or is not accessible"),
+                "{error}"
+            );
+        }
+    }
+
+    #[pg_test]
+    fn zarr_s3_requires_trusted_server_definition_and_owner() {
+        Spi::run(
+            "CREATE ROLE zarr_reader;
+                  GRANT USAGE ON FOREIGN DATA WRAPPER zarr_fdw TO zarr_reader",
+        )
+        .unwrap();
+        let create = "CREATE SERVER zarr_protected FOREIGN DATA WRAPPER zarr_fdw
+                      OPTIONS (store_url 's3://warehouse/zarr/e2e.zarr')";
+        let error = capture_query_error_as_role("zarr_reader", create);
+        assert!(
+            error.contains(
+                "S3 Zarr stores may only be created or altered by a PostgreSQL superuser"
+            ),
+            "{error}"
+        );
+        Spi::run(create).unwrap();
+        Spi::run("ALTER SERVER zarr_protected OWNER TO zarr_reader").unwrap();
+        let error = capture_query_error("SELECT * FROM zarr_inspect('zarr_protected')");
+        assert!(
+            error.contains("S3 Zarr store foreign server must be owned by a PostgreSQL superuser"),
+            "{error}"
+        );
+    }
+
+    // DDL-only smoke test. The object-store cases use tests/run.py.
     #[pg_test]
     fn zarr_ddl_smoketest() {
         Spi::connect_mut(|c| {

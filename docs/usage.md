@@ -12,6 +12,12 @@ coordinate arrays.
 create extension if not exists pg_zarr;
 ```
 
+The extension registers `zarr_fdw` automatically. A PostgreSQL superuser must
+configure and own each foreign server, including S3 servers. Use a dedicated
+server for each dataset root. Grant readers `SELECT` on specific tables.
+Grant `USAGE` on the foreign server only to roles that may access its dataset,
+including through metadata inspection or newly created foreign tables.
+
 Create a server for the root of one Zarr store:
 
 ```sql
@@ -27,7 +33,15 @@ create server public_zarr_server
 For S3-compatible services such as MinIO, also set `endpoint_url` and, when
 required, `path_style_url 'true'`. Authentication can use the AWS provider
 chain, `anonymous 'true'`, a complete direct key pair, or a complete Vault key
-pair. Authentication modes cannot be combined.
+pair. Authentication modes cannot be combined. Vault mode requires a
+compatible `vault.decrypted_secrets` view. Prefer short-lived credentials from
+a least-privilege provider chain. Direct keys are visible in foreign server
+options and can appear in SQL logs and dumps.
+
+On macOS the S3 client uses the PostgreSQL process's `SSL_CERT_FILE` PEM
+bundle, defaulting to `/etc/ssl/cert.pem`. This avoids loading the macOS
+Keychain inside a forked database backend. Include any required private
+certificate authorities in the configured bundle.
 
 An absolute local directory can be used without copying the dataset into
 object storage:
