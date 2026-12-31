@@ -307,7 +307,15 @@ impl AggregateReducer {
         Ok(Self { slots })
     }
 
-    pub(crate) fn observe(&mut self, values: &[Option<&Cell>]) -> ZarrFdwResult<()> {
+    #[cfg(any(test, feature = "pg_test"))]
+    fn observe(&mut self, values: &[Option<&Cell>]) -> ZarrFdwResult<()> {
+        self.observe_inputs(values.iter().copied())
+    }
+
+    pub(crate) fn observe_inputs<'a>(
+        &mut self,
+        values: impl ExactSizeIterator<Item = Option<&'a Cell>>,
+    ) -> ZarrFdwResult<()> {
         if values.len() != self.slots.len() {
             return Err(aggregate_error(format!(
                 "received {} source values for {} aggregate expressions",
@@ -317,7 +325,37 @@ impl AggregateReducer {
         }
 
         for (slot, value) in self.slots.iter_mut().zip(values) {
-            slot.state.observe(*value)?;
+            slot.state.observe(value)?;
+        }
+        Ok(())
+    }
+
+    /// Every non-star expression in this plan consumes the same value column.
+    /// Preserve scalar observation order, including errors and floating sums.
+    pub(crate) fn observe_values(&mut self, values: &[Option<Cell>]) -> ZarrFdwResult<()> {
+        for value in values {
+            for slot in &mut self.slots {
+                slot.state.observe(value.as_ref())?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Only valid for a pure COUNT(*) plan, after chunk validation.
+    pub(crate) fn count_rows(&mut self, rows: usize) -> ZarrFdwResult<()> {
+        let rows = i64::try_from(rows).map_err(|_| aggregate_error("COUNT overflowed bigint"))?;
+        for slot in &mut self.slots {
+            let AggregateState::Count {
+                count,
+                nonnull_only: false,
+                ..
+            } = &mut slot.state
+            else {
+                return Err(aggregate_error("expected a COUNT(*) aggregate"));
+            };
+            *count = count
+                .checked_add(rows)
+                .ok_or_else(|| aggregate_error("COUNT overflowed bigint"))?;
         }
         Ok(())
     }

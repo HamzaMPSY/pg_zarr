@@ -68,6 +68,27 @@ SELECT count(*), sum(value) FROM demo_temperature WHERE x = 110 AND y = 20;
         '{"time":{"index":1}}'
     );
 
+    -- The last two parcels overlap. Input order determines region_index.
+    CREATE TEMP TABLE demo_parcels AS
+    SELECT * FROM (VALUES
+        ('east', ST_MakeEnvelope(140, 40, 150, 50, 3857)),
+        ('north', ST_MakeEnvelope(110, 20, 130, 40, 3857)),
+        ('west', ST_MakeEnvelope(100, 10, 110, 20, 3857))
+    ) AS p(id, geom);
+
+    CREATE TEMP TABLE demo_results AS
+    WITH input AS (
+        SELECT array_agg(id ORDER BY id) AS ids,
+               array_agg(ST_AsEWKB(geom) ORDER BY id) AS regions
+        FROM demo_parcels
+    )
+    SELECT input.ids[s.region_index] AS id, s.count, s.valid_count, s.avg
+    FROM input CROSS JOIN LATERAL zarr_zonal_stats_batch(
+        'demo_temperature', input.regions, '{"time":{"index":1}}'
+    ) AS s;
+
+    SELECT * FROM demo_results ORDER BY id;
+
     DO $check$
     BEGIN
         IF (SELECT value FROM zarr_sample(
@@ -81,6 +102,10 @@ SELECT count(*), sum(value) FROM demo_temperature WHERE x = 110 AND y = 20;
             '{"time":{"index":1}}'
         )) IS NOT TRUE THEN
             RAISE EXCEPTION 'unexpected zonal statistics';
+        END IF;
+        IF (SELECT array_agg(avg ORDER BY id) FROM demo_results)
+            IS DISTINCT FROM ARRAY[-7.5,122,105.5]::double precision[] THEN
+            RAISE EXCEPTION 'unexpected batch results';
         END IF;
     END
     $check$;

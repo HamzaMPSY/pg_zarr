@@ -2,21 +2,44 @@
 
 Query Zarr arrays from PostgreSQL and calculate point samples and polygon statistics with PostGIS. Keep the chunks in object storage or a local directory and join the results to tables you already have.
 
+**Ten neighboring parcels took 27 HTTP requests in one batch, down from 262 separate requests.** A consolidated Zarr v2 snapshot brought that to 8. [Reproduce the measurements](docs/performance.md) on the included fixtures.
+
+**Try the interactive grid** by opening [site/index.html](site/index.html) in a local checkout. Draw a parcel, switch time steps and copy the PostGIS query. The offline example uses the same 60 values as the SQL demo. When served over HTTP or HTTPS, the grid also offers a link to your selection.
+
+![PostGIS selection of nine Zarr cells across two chunks, with a mean of 122 and the matching SQL](site/preview.png)
+
+## One scan for many parcels
+
+For a table of parcels with unique IDs, send their polygons together. Each input gets a separate result, including overlaps. The batch reads each selected data chunk once and skips the chunks between distant parcels.
+
 ```sql
-SELECT p.id, s.valid_count, s.avg
-FROM parcels AS p
-CROSS JOIN LATERAL zarr_zonal_stats(
-    'public.temperature',
-    ST_AsEWKB(p.geom),
-    '{"time":{"index":1}}'
-) AS s;
+WITH input AS (
+    SELECT array_agg(id ORDER BY id) AS ids,
+           array_agg(ST_AsEWKB(geom) ORDER BY id) AS regions
+    FROM parcels
+)
+SELECT input.ids[s.region_index] AS id, s.valid_count, s.avg
+FROM input CROSS JOIN LATERAL zarr_zonal_stats_batch(
+    'public.temperature', input.regions, '{"time":{"index":1}}'
+) AS s
+ORDER BY id;
 ```
 
-This query selects the second time step and averages the cells whose centers fall inside each parcel or on its boundary. PostGIS transforms the polygon into the array's coordinate reference system. Each function call scans its own selection.
+This selects the second time step and averages cells whose centers fall inside each parcel or on its boundary. PostGIS transforms each polygon into the array's coordinate reference system. [Compare HTTP requests and execution times](docs/performance.md) for ten neighboring and ten scattered parcels.
 
 **Status** · Early development · Read-only · Apache 2.0
 
 ## Try it locally
+
+From a checkout, run the self-checking PostgreSQL 15 and PostGIS example with either command. The first build compiles the extension. The container uses a temporary database and exposes no port. See the [container guide](docs/docker.md).
+
+```sh
+docker compose run --rm --build demo
+# Or use Podman with a running engine and a Compose provider
+podman compose run --rm --build -T demo
+```
+
+### Build from source
 
 You need Rust 1.97.1 or newer, PostgreSQL server headers and `pg_config`, Clang with libclang, CMake, and a C/C++ build toolchain. Install PostGIS for the spatial examples. The PostgreSQL server must be able to read the fixture directory.
 
@@ -29,6 +52,8 @@ cargo pgrx init --pg16 "$(command -v pg_config)"
 cargo pgrx install --release --pg-config "$(command -v pg_config)"
 ```
 
+These additions target fresh extension installs. Replacing a shared library alone will not register the new SQL function in an existing database. The extension version is unchanged and there is no upgrade script yet.
+
 After installation, run a self-check against the included fixtures. The Python 3 runner starts a temporary PostgreSQL cluster on a private Unix socket and shuts it down when finished. It uses the same `pg_config` that appears first on your path.
 
 ```sh
@@ -37,7 +62,7 @@ python3 examples/run.py
 python3 examples/run.py --spatial
 ```
 
-The bundled v2 cube has 60 cells, including eight fill values. The spatial example samples **111** at the selected point and averages **122** across nine cells. The filtered query reads one of four chunks. See [the SQL](examples/demo.sql) for the queries and the `EXPLAIN ANALYZE` checks.
+The bundled v2 cube has 60 cells, including eight fill values. The spatial example samples **111** at the selected point and averages **122** across nine cells. The batch returns **−7.5**, **122** and **105.5** for three parcels. The filtered query reads one of four chunks. See [the SQL](examples/demo.sql) for the queries and the `EXPLAIN ANALYZE` checks.
 
 ## Connect a dataset
 
@@ -68,11 +93,11 @@ Only superusers can configure and own foreign servers. Grant readers access to t
 | Area | Supported |
 | --- | --- |
 | Storage | Local directories, S3-compatible stores, anonymous HTTPS object reads |
-| Arrays | Zarr v2 and a subset of v3, including indexed shards, named dimensions and numeric coordinates |
+| Arrays | Zarr v2 with optional consolidated metadata and a subset of v3, including indexed shards, named dimensions and numeric coordinates |
 | Codecs | Raw bytes, gzip, zlib, Blosc/LZ4, Zstandard and supported v3 pipelines with CRC32C |
 | Execution | Coordinate filtering, chunk pruning, bounded prefetch, query-local caching and simple scalar aggregates |
 | Scientific data | CF time and packed values, missing chunks, explicit OME-Zarr 0.5 multiscale levels |
-| PostGIS | Point samples, covered cells, zonal statistics and time ranges on rectilinear grids |
+| PostGIS | Point samples, covered cells, individual and batched zonal statistics and time ranges on rectilinear grids |
 
 Each foreign table reads one value array. Polygon coverage uses cell centers without area weighting. Curvilinear grids, interpolation and writes are outside the current scope. See the [function and format reference](docs/usage.md) for exact constraints.
 

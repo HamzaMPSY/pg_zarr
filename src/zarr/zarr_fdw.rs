@@ -40,6 +40,7 @@ use super::aggregate::{
 use super::cache::{CachedObject, CompressedChunkCache};
 use super::chunk::{ChunkIndexCursor, IndexBounds, chunk_key};
 use super::codec::{CodecDecode, CodecPipeline};
+use super::consolidated::ConsolidatedV2;
 use super::dataset::{
     CoordinateSource, Dataset, DimensionRole, named_array_dataset, named_dimensions,
     ome_rank2_dataset,
@@ -80,6 +81,7 @@ use super::store::{
 use super::{ZarrFdwError, ZarrFdwResult};
 
 // Table option names.
+const OPT_CONSOLIDATED_V2: &str = "consolidated_v2";
 const OPT_ARRAY_GROUP: &str = "array_group";
 const OPT_MULTISCALE_GROUP: &str = "multiscale_group";
 const OPT_MULTISCALE_INDEX: &str = "multiscale_index";
@@ -323,6 +325,8 @@ pub(crate) struct ZarrFdw {
     // selected value array attributes retained for operation-layer metadata
     // such as strict CRS resolution
     array_attributes: Map<String, JsonValue>,
+    // Retain the same authority for later spatial CRS lookups.
+    consolidated: Option<ConsolidatedV2>,
     // explicit OME-Zarr 0.5 selection, retained for EXPLAIN ANALYZE only
     selected_ome_level: Option<ResolvedOmeLevel>,
     // scientific meaning assigned by the metadata adapter, in array order
@@ -813,7 +817,9 @@ impl ZarrFdw {
         Ok(())
     }
 
-    fn spatial_horizontal_coordinates(&self) -> ZarrFdwResult<(HorizontalAxes, &[f64], &[f64])> {
+    pub(super) fn spatial_horizontal_coordinates(
+        &self,
+    ) -> ZarrFdwResult<(HorizontalAxes, &[f64], &[f64])> {
         if self.rank < 2 {
             return Err(ZarrFdwError::InvalidMetadata(format!(
                 "spatial execution requires an array of rank 2 or greater, found rank {}",
@@ -1178,11 +1184,12 @@ impl ZarrFdw {
         let array_path = self.array_dir.clone();
         let array_attributes = self.array_attributes.clone();
         let group_path = array_parent_path(&array_path).to_string();
+        let source = MetadataSource::for_scan(&self.store, self.consolidated.as_ref());
         let group_attributes =
-            read_array_attributes_optional(&self.store, &mut self.metrics, &group_path)?;
+            read_array_attributes_optional(source, &mut self.metrics, &group_path)?;
         let mapping_path = grid_mapping_sibling_path(&array_path, &array_attributes)?;
         let mapping_attributes = match mapping_path.as_deref() {
-            Some(path) => read_array_attributes_optional(&self.store, &mut self.metrics, path)?,
+            Some(path) => read_array_attributes_optional(source, &mut self.metrics, path)?,
             None => None,
         };
         resolve_crs(
@@ -1499,6 +1506,31 @@ impl ZarrFdw {
         )
     }
 
+    /// Freeze the auxiliary selection once. Each batch window must start
+    /// here, since successive restrictions would intersect unrelated chunks.
+    pub(super) fn spatial_batch_base(
+        &self,
+        axes: HorizontalAxes,
+    ) -> ZarrFdwResult<(Selection, [usize; 2])> {
+        let meta = self.axis_meta.as_ref().ok_or_else(|| {
+            ZarrFdwError::InvalidMetadata("spatial scan was not initialized".to_string())
+        })?;
+        Ok((
+            self.selection.clone(),
+            [meta.chunk_extent(axes.x)?, meta.chunk_extent(axes.y)?],
+        ))
+    }
+
+    pub(super) fn restrict_batch_window(
+        &mut self,
+        base: &Selection,
+        axes: HorizontalAxes,
+        bounds: [IndexBounds; 2],
+    ) -> ZarrFdwResult<()> {
+        self.selection.clone_from(base);
+        self.restrict_to_horizontal_bounds(axes, bounds)
+    }
+
     /// Narrow a rank-2-or-greater scan with semantic `[x, y]` bounds.
     pub(super) fn restrict_to_horizontal_bounds(
         &mut self,
@@ -1599,7 +1631,10 @@ impl ZarrFdw {
         let dt = self.dtype.expect("dtype set in begin_scan");
         let offset = checked_flat_offset(&self.sub_idx, &self.chunk_shape)?;
         let byte_range = checked_chunk_byte_range(offset, dt.itemsize(), self.chunk_bytes.len())?;
-        let raw_value = &self.chunk_bytes[byte_range];
+        self.decode_value(dt, &self.chunk_bytes[byte_range])
+    }
+
+    fn decode_value(&self, dt: DType, raw_value: &[u8]) -> ZarrFdwResult<Option<Cell>> {
         match &self.scientific_decoder {
             Some(decoder) => Ok(decoder.decode(raw_value)?.map(Cell::F64)),
             None => Ok(Some(Self::value_cell(dt, raw_value)?)),
@@ -2146,13 +2181,7 @@ impl ZarrFdw {
         require_exact_decoded_len(&object_key, decoded.len(), expected)?;
         self.metrics
             .record_decoded_bytes(ReadKind::Data, decoded.len(), synthesized_fill);
-        self.chunk_bytes.clear();
-        self.chunk_bytes.try_reserve_exact(expected).map_err(|_| {
-            ZarrFdwError::InvalidMetadata(format!(
-                "could not allocate a decoded chunk of {expected} bytes"
-            ))
-        })?;
-        self.chunk_bytes.extend_from_slice(&decoded[..expected]);
+        self.chunk_bytes = decoded;
         self.chunk_shape = storage_shape;
 
         // within-chunk index window for this chunk
@@ -2214,7 +2243,7 @@ impl ZarrFdw {
         Ok(())
     }
 
-    fn reduce_current_cell(&mut self) -> ZarrFdwResult<()> {
+    fn reduce_current_cell(&mut self, values: &mut Vec<Option<Cell>>) -> ZarrFdwResult<()> {
         let aggregate_started = Instant::now();
         let decode_started = Instant::now();
         let value_cell = self.value_cell_at_cursor()?;
@@ -2235,27 +2264,80 @@ impl ZarrFdw {
             return Ok(());
         }
 
-        let values = self
-            .aggregate_defs
-            .iter()
-            .map(|aggregate| {
-                aggregate
-                    .column
-                    .as_ref()
-                    .map(|column| self.column_cell_at_cursor(&column.name, value_cell.as_ref()))
-                    .transpose()
-                    .map(Option::flatten)
-            })
-            .collect::<ZarrFdwResult<Vec<_>>>()?;
-        let value_refs = values.iter().map(Option::as_ref).collect::<Vec<_>>();
+        values.clear();
+        for aggregate in &self.aggregate_defs {
+            values.push(match &aggregate.column {
+                Some(column) => self.column_cell_at_cursor(&column.name, value_cell.as_ref())?,
+                None => None,
+            });
+        }
         self.aggregate_reducer
             .as_mut()
             .expect("aggregate reducer set in begin_aggregate_scan")
-            .observe(&value_refs)?;
+            .observe_inputs(values.iter().map(Option::as_ref))?;
         self.metrics.record_cells(1, Some(1));
         self.metrics
             .record_aggregate_time(aggregate_started.elapsed());
         self.advance_cursor();
+        Ok(())
+    }
+
+    /// Unfiltered value reductions can consume contiguous runs along the
+    /// innermost axis. Stop at row boundaries to skip physical edge padding.
+    fn reduce_value_chunks(&mut self) -> ZarrFdwResult<()> {
+        let dtype = self.dtype.expect("dtype set in begin_scan");
+        let width = dtype.itemsize();
+        let last = self.rank - 1;
+        let count_only = self.scientific_decoder.is_none()
+            && self
+                .aggregate_defs
+                .iter()
+                .all(|agg| agg.kind == AggregateKind::Count);
+        let mut values = Vec::new();
+        while self.ensure_cell_ready()? {
+            self.process_pending_interrupt()?;
+            let started = Instant::now();
+            let rows = if count_only {
+                // load_chunk has already checked the codec, bytes and fill.
+                // The product is bounded by the validated physical chunk size.
+                let cells = self
+                    .sub_lo
+                    .iter()
+                    .zip(&self.sub_hi)
+                    .map(|(lo, hi)| hi - lo + 1)
+                    .product::<usize>();
+                self.aggregate_reducer.as_mut().unwrap().count_rows(cells)?;
+                self.pending = false;
+                cells
+            } else {
+                let n =
+                    (self.sub_hi[last] - self.sub_idx[last] + 1).min(SELECTOR_INTERRUPT_POLL_CELLS);
+                let offset = checked_flat_offset(&self.sub_idx, &self.chunk_shape)?;
+                let start = checked_chunk_byte_range(offset, width, self.chunk_bytes.len())?.start;
+                let bytes = self
+                    .chunk_bytes
+                    .get(start..start + n * width)
+                    .ok_or_else(|| {
+                        ZarrFdwError::InvalidMetadata(
+                            "aggregate run exceeds decoded chunk".to_string(),
+                        )
+                    })?;
+                values.clear();
+                for raw in bytes.chunks_exact(width) {
+                    values.push(self.decode_value(dtype, raw)?);
+                }
+                self.metrics.record_decoding_time(started.elapsed());
+                self.aggregate_reducer
+                    .as_mut()
+                    .unwrap()
+                    .observe_values(&values)?;
+                self.sub_idx[last] += n - 1;
+                self.advance_cursor();
+                n
+            };
+            self.metrics.record_cells(rows, Some(rows));
+            self.metrics.record_aggregate_time(started.elapsed());
+        }
         Ok(())
     }
 
@@ -2344,8 +2426,27 @@ impl ZarrFdw {
             return Ok(None);
         }
 
-        while self.ensure_selected_cell_ready()? {
-            self.reduce_current_cell()?;
+        let value_only = self.aggregate_defs.iter().all(|agg| {
+            agg.column
+                .as_ref()
+                .is_none_or(|col| !self.axes.contains(&col.name))
+        });
+        if value_only
+            && self.aggregate_quals.is_empty()
+            && self.dimension_selectors.is_empty()
+            && self.bound_call_dimension_selectors.is_empty()
+        {
+            self.reduce_value_chunks()?;
+        } else {
+            let mut values = Vec::with_capacity(self.aggregate_defs.len());
+            let mut processed = 0usize;
+            while self.ensure_selected_cell_ready()? {
+                self.reduce_current_cell(&mut values)?;
+                processed += 1;
+                if processed.is_multiple_of(SELECTOR_INTERRUPT_POLL_CELLS) {
+                    self.process_pending_interrupt()?;
+                }
+            }
         }
 
         let results = self
@@ -2482,11 +2583,29 @@ fn select_array_metadata_document(
     }
 }
 
+/// The explicit v2 snapshot is authoritative, including missing keys.
+/// Never mix loose metadata from another generation into an opted-in scan.
+#[derive(Clone, Copy)]
+enum MetadataSource<'a> {
+    Direct(&'a ZarrStore),
+    Snapshot(&'a ConsolidatedV2),
+}
+
+impl<'a> MetadataSource<'a> {
+    fn for_scan(store: &'a ZarrStore, snapshot: Option<&'a ConsolidatedV2>) -> Self {
+        snapshot.map_or(Self::Direct(store), Self::Snapshot)
+    }
+}
+
 fn read_optional_metadata_object(
-    store: &ZarrStore,
+    source: MetadataSource<'_>,
     metrics: &mut ZarrScanMetrics,
     key: &str,
 ) -> ZarrFdwResult<Option<Vec<u8>>> {
+    let store = match source {
+        MetadataSource::Snapshot(snapshot) => return Ok(snapshot.get(key)),
+        MetadataSource::Direct(store) => store,
+    };
     let bytes = store.get_object_optional_sync(key, MAX_METADATA_OBJECT_BYTES)?;
     metrics.record_remote_get(ReadKind::Metadata, bytes.as_ref().map(Vec::len));
     Ok(bytes)
@@ -2495,14 +2614,15 @@ fn read_optional_metadata_object(
 /// Read and normalize exactly one array node without exposing format-specific
 /// metadata to the scan executor.
 fn read_array_node(
-    store: &ZarrStore,
+    source: MetadataSource<'_>,
     metrics: &mut ZarrScanMetrics,
     array_path: &str,
+    validated_sibling: Option<(&str, ZarrFormat)>,
 ) -> ZarrFdwResult<ArrayNode> {
     let v3_key = join_key(array_path, "zarr.json");
     let v2_key = join_key(array_path, ".zarray");
-    let v3 = read_optional_metadata_object(store, metrics, &v3_key)?;
-    let v2 = read_optional_metadata_object(store, metrics, &v2_key)?;
+    let v3 = read_optional_metadata_object(source, metrics, &v3_key)?;
+    let v2 = read_optional_metadata_object(source, metrics, &v2_key)?;
 
     let node = match select_array_metadata_document(array_path, v3, v2)? {
         ArrayMetadataDocument::V3(bytes) => match parse_v3_node(&bytes)? {
@@ -2513,25 +2633,35 @@ fn read_array_node(
         },
         ArrayMetadataDocument::V2(bytes) => {
             let attributes =
-                read_array_attributes_optional(store, metrics, array_path)?.unwrap_or_default();
+                read_array_attributes_optional(source, metrics, array_path)?.unwrap_or_default();
             parse_v2_array(&bytes, attributes)
         }
     }?;
-    validate_array_ancestors(store, metrics, array_path, node.format)?;
+    // Coordinate nodes share exactly the value array's ancestors. Reuse
+    // that proof only within this scan, for siblings of the same format.
+    // A root array has no ancestors and cannot establish this invariant.
+    let already_checked = validated_sibling.is_some_and(|(path, format)| {
+        !path.is_empty()
+            && format == node.format
+            && array_parent_path(path) == array_parent_path(array_path)
+    });
+    if !already_checked {
+        validate_array_ancestors(source, metrics, array_path, node.format)?;
+    }
     Ok(node)
 }
 
 fn read_ome_group_attributes(
-    store: &ZarrStore,
+    source: MetadataSource<'_>,
     metrics: &mut ZarrScanMetrics,
     group_path: &str,
 ) -> ZarrFdwResult<Map<String, JsonValue>> {
     let v3_key = join_key(group_path, "zarr.json");
     let v2_group_key = join_key(group_path, ".zgroup");
     let v2_array_key = join_key(group_path, ".zarray");
-    let v3 = read_optional_metadata_object(store, metrics, &v3_key)?;
-    let v2_group = read_optional_metadata_object(store, metrics, &v2_group_key)?;
-    let v2_array = read_optional_metadata_object(store, metrics, &v2_array_key)?;
+    let v3 = read_optional_metadata_object(source, metrics, &v3_key)?;
+    let v2_group = read_optional_metadata_object(source, metrics, &v2_group_key)?;
+    let v2_array = read_optional_metadata_object(source, metrics, &v2_array_key)?;
     if v2_group.is_some() || v2_array.is_some() {
         return Err(ZarrFdwError::InvalidMetadata(format!(
             "OME-Zarr group '{}' must be a Zarr v3 group",
@@ -2565,7 +2695,7 @@ fn read_ome_group_attributes(
             )));
         }
     };
-    validate_array_ancestors(store, metrics, group_path, ZarrFormat::V3)?;
+    validate_array_ancestors(source, metrics, group_path, ZarrFormat::V3)?;
     Ok(group.attributes)
 }
 
@@ -2587,7 +2717,7 @@ fn array_ancestor_paths(array_path: &str) -> Vec<String> {
 }
 
 fn validate_array_ancestors(
-    store: &ZarrStore,
+    source: MetadataSource<'_>,
     metrics: &mut ZarrScanMetrics,
     array_path: &str,
     format: ZarrFormat,
@@ -2596,9 +2726,9 @@ fn validate_array_ancestors(
         let v3_key = join_key(&ancestor, "zarr.json");
         let v2_group_key = join_key(&ancestor, ".zgroup");
         let v2_array_key = join_key(&ancestor, ".zarray");
-        let v3 = read_optional_metadata_object(store, metrics, &v3_key)?;
-        let v2_group = read_optional_metadata_object(store, metrics, &v2_group_key)?;
-        let v2_array = read_optional_metadata_object(store, metrics, &v2_array_key)?;
+        let v3 = read_optional_metadata_object(source, metrics, &v3_key)?;
+        let v2_group = read_optional_metadata_object(source, metrics, &v2_group_key)?;
+        let v2_array = read_optional_metadata_object(source, metrics, &v2_array_key)?;
         if v2_array.is_some() {
             return Err(ZarrFdwError::InvalidMetadata(format!(
                 "ancestor '{}' is an array, expected a group",
@@ -2643,13 +2773,13 @@ fn validate_array_ancestors(
 }
 
 fn validate_ome_hierarchy_versions(
-    store: &ZarrStore,
+    source: MetadataSource<'_>,
     metrics: &mut ZarrScanMetrics,
     array_path: &str,
 ) -> ZarrFdwResult<()> {
     for ancestor in array_ancestor_paths(array_path) {
         let key = join_key(&ancestor, "zarr.json");
-        let bytes = read_optional_metadata_object(store, metrics, &key)?.ok_or_else(|| {
+        let bytes = read_optional_metadata_object(source, metrics, &key)?.ok_or_else(|| {
             ZarrFdwError::InvalidMetadata(format!(
                 "OME-Zarr array '{array_path}' requires explicit zarr.json metadata on ancestor group '{}'",
                 if ancestor.is_empty() { "/" } else { &ancestor }
@@ -2681,17 +2811,20 @@ fn codec_pipeline_for_execution(meta: &ArrayMeta) -> ZarrFdwResult<CodecPipeline
 }
 
 fn read_coordinate_metadata(
-    store: &ZarrStore,
+    source: MetadataSource<'_>,
     metrics: &mut ZarrScanMetrics,
-    prefix: &str,
+    value_path: &str,
+    value_format: ZarrFormat,
     name: &str,
     expected_length: u64,
 ) -> ZarrFdwResult<(ArrayNode, Option<f64>)> {
-    let dir = join_key(prefix, name);
+    let dir = join_key(array_parent_path(value_path), name);
     let node =
-        read_array_node(store, metrics, &dir).map_err(|e| ZarrFdwError::CoordinateReadError {
-            axis: name.to_string(),
-            error: format!("coordinate array metadata: {e}"),
+        read_array_node(source, metrics, &dir, Some((value_path, value_format))).map_err(|e| {
+            ZarrFdwError::CoordinateReadError {
+                axis: name.to_string(),
+                error: format!("coordinate array metadata: {e}"),
+            }
         })?;
     let meta = &node.meta;
     meta.validate_coordinate()
@@ -2815,25 +2948,35 @@ fn read_coordinate_values(
             axis: name.to_string(),
             error: format!("could not allocate {coordinate_len} coordinate values"),
         })?;
+    let encoded_limit = codec.encoded_read_limit(expected_bytes)?;
+    let direct_limit = encoded_limit.min(fdw.max_inflight_bytes);
+    let window = fdw
+        .max_concurrent_reads
+        .min(fdw.max_inflight_bytes / direct_limit);
+    let mut ready = Vec::new().into_iter();
     for chunk_index in 0..chunk_count {
-        let ci = u64::try_from(chunk_index).map_err(|_| ZarrFdwError::CoordinateReadError {
-            axis: name.to_string(),
-            error: "coordinate chunk index exceeds the Zarr u64 index capacity".to_string(),
-        })?;
-        let encoded_limit = codec.encoded_read_limit(expected_bytes)?;
         let (object_key, encoded) = match &meta.storage_layout {
             StorageLayout::Direct => {
-                let chunk = chunk_key(&meta.chunk_key_encoding, &[ci]);
-                let object_key = join_key(&dir, &chunk);
-                let encoded = fdw
-                    .store
-                    .get_object_optional_sync(&object_key, encoded_limit)?;
+                if ready.len() == 0 {
+                    // A complete coordinate vector is required for pruning.
+                    // Plan only the next bounded group, even for tiny chunks.
+                    let end = chunk_count.min(chunk_index + window);
+                    let keys = (chunk_index..end).map(|index| {
+                        let chunk = chunk_key(&meta.chunk_key_encoding, &[index as u64]);
+                        join_key(&dir, &chunk)
+                    });
+                    ready = fdw
+                        .store
+                        .get_coordinate_window(keys, direct_limit)?
+                        .into_iter();
+                }
+                let (object_key, encoded) = ready.next().expect("nonempty coordinate window");
                 fdw.metrics
                     .record_remote_get(ReadKind::Coordinate, encoded.as_ref().map(Vec::len));
                 (object_key, encoded)
             }
             StorageLayout::Sharded(config) => {
-                let address = config.chunk_address(&[ci])?;
+                let address = config.chunk_address(&[chunk_index as u64])?;
                 let shard_key = join_key(
                     &dir,
                     &chunk_key(&meta.chunk_key_encoding, &address.shard_indices),
@@ -2977,16 +3120,14 @@ fn read_coordinate_values(
 }
 
 fn read_array_attributes_optional(
-    store: &ZarrStore,
+    source: MetadataSource<'_>,
     metrics: &mut ZarrScanMetrics,
     array_dir: &str,
 ) -> ZarrFdwResult<Option<Map<String, JsonValue>>> {
     let key = join_key(array_dir, ".zattrs");
-    let Some(bytes) = store.get_object_optional_sync(&key, MAX_METADATA_OBJECT_BYTES)? else {
-        metrics.record_remote_get(ReadKind::Metadata, None);
+    let Some(bytes) = read_optional_metadata_object(source, metrics, &key)? else {
         return Ok(None);
     };
-    metrics.record_remote_get(ReadKind::Metadata, Some(bytes.len()));
     let value = serde_json::from_slice::<JsonValue>(&bytes).map_err(|error| {
         ZarrFdwError::InvalidMetadata(format!("could not parse '{key}': {error}"))
     })?;
@@ -3005,6 +3146,17 @@ fn parse_boolean_option(name: &str, value: &str) -> ZarrFdwResult<bool> {
             message: "must be 'true' or 'false'".to_string(),
         }),
     }
+}
+
+fn consolidated_option(options: &HashMap<String, String>, multiscale: bool) -> ZarrFdwResult<bool> {
+    let enabled = boolean_table_option(options, OPT_CONSOLIDATED_V2)?;
+    if enabled && multiscale {
+        return Err(ZarrFdwError::InvalidOptionValue {
+            option: OPT_CONSOLIDATED_V2.to_string(),
+            message: "cannot be combined with OME multiscale selection".to_string(),
+        });
+    }
+    Ok(enabled)
 }
 
 fn boolean_table_option(options: &HashMap<String, String>, name: &str) -> ZarrFdwResult<bool> {
@@ -3125,6 +3277,7 @@ impl ForeignDataWrapper<ZarrFdwError> for ZarrFdw {
             array_dir: String::new(),
             axes: Vec::new(),
             array_attributes: Map::new(),
+            consolidated: None,
             selected_ome_level: None,
             axis_roles: Vec::new(),
             rank: 0,
@@ -3244,6 +3397,9 @@ impl ForeignDataWrapper<ZarrFdwError> for ZarrFdw {
                 shard_index_cache_entries: self.shard_index_cache.len(),
                 shard_index_cache_resident_bytes: self.shard_index_cache.resident_bytes(),
             });
+        if self.consolidated.is_some() {
+            properties.push(ExplainProperty::text("Zarr Metadata Source", ".zmetadata"));
+        }
         if let Some(level) = &self.selected_ome_level {
             properties.push(ExplainProperty::text(
                 "Zarr OME Group",
@@ -3358,19 +3514,35 @@ impl ForeignDataWrapper<ZarrFdwError> for ZarrFdw {
         let decode_cf = boolean_table_option(options, OPT_DECODE_CF)?;
 
         let multiscale_selection = multiscale_selection_options(options)?;
+        self.consolidated = if consolidated_option(options, multiscale_selection.is_some())? {
+            let bytes = read_optional_metadata_object(
+                MetadataSource::Direct(&self.store),
+                &mut self.metrics,
+                ".zmetadata",
+            )?
+            .ok_or_else(|| {
+                ZarrFdwError::InvalidMetadata(
+                    "consolidated_v2 requires .zmetadata at the store root".to_string(),
+                )
+            })?;
+            Some(ConsolidatedV2::parse(&bytes)?)
+        } else {
+            None
+        };
+        let source = MetadataSource::for_scan(&self.store, self.consolidated.as_ref());
         let (value_node, dataset, coordinate_nodes, coordinate_fill_values, selected_ome_level) =
             if let Some(selection) = multiscale_selection {
                 let group_attributes =
-                    read_ome_group_attributes(&self.store, &mut self.metrics, &selection.group)?;
+                    read_ome_group_attributes(source, &mut self.metrics, &selection.group)?;
                 let level = resolve_ome_05_level(
                     &selection.group,
                     &group_attributes,
                     selection.index,
                     selection.level,
                 )?;
-                validate_ome_hierarchy_versions(&self.store, &mut self.metrics, &level.array_path)?;
+                validate_ome_hierarchy_versions(source, &mut self.metrics, &level.array_path)?;
                 let value_node =
-                    read_array_node(&self.store, &mut self.metrics, &level.array_path)?;
+                    read_array_node(source, &mut self.metrics, &level.array_path, None)?;
                 validate_optional_ome_05_attributes(
                     &level.array_path,
                     Some(&value_node.attributes),
@@ -3393,18 +3565,18 @@ impl ForeignDataWrapper<ZarrFdwError> for ZarrFdw {
                     .get(OPT_ARRAY_GROUP)
                     .map(|path| path.trim_matches('/').to_string())
                     .unwrap_or_default();
-                let value_node = read_array_node(&self.store, &mut self.metrics, &array_dir)?;
+                let value_node = read_array_node(source, &mut self.metrics, &array_dir, None)?;
                 value_node.meta.validate()?;
                 let dimension_names = named_dimensions(&value_node, &array_dir)?;
-                let coordinate_parent = array_parent_path(&array_dir);
                 let mut coordinate_nodes = Vec::with_capacity(dimension_names.len());
                 let mut coordinate_fill_values = Vec::with_capacity(dimension_names.len());
                 let mut aligned_nodes = Vec::with_capacity(dimension_names.len());
                 for (name, &length) in dimension_names.iter().zip(value_node.meta.shape.iter()) {
                     let (coordinate, fill_value) = read_coordinate_metadata(
-                        &self.store,
+                        source,
                         &mut self.metrics,
-                        coordinate_parent,
+                        &array_dir,
+                        value_node.format,
                         name,
                         length,
                     )?;
@@ -3683,6 +3855,7 @@ impl ForeignDataWrapper<ZarrFdwError> for ZarrFdw {
         self.array_dir.clear();
         self.axes.clear();
         self.array_attributes.clear();
+        self.consolidated = None;
         self.selected_ome_level = None;
         self.chunk_bytes.clear();
         self.chunk_shape.clear();
@@ -3736,7 +3909,8 @@ impl ForeignDataWrapper<ZarrFdwError> for ZarrFdw {
                         .filter_map(|option| option.split_once('='))
                         .map(|(name, value)| (name.to_string(), value.to_string()))
                         .collect::<HashMap<_, _>>();
-                    multiscale_selection_options(&table_options)?;
+                    let multiscale = multiscale_selection_options(&table_options)?;
+                    consolidated_option(&table_options, multiscale.is_some())?;
                     if let Some(v) = option_value(&options, OPT_TIME_UNIT) {
                         TimeSpec::from_legacy_options(Some(&v), None)?;
                     }

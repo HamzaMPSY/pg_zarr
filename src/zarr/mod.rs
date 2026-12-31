@@ -6,6 +6,7 @@ mod aggregate;
 mod cache;
 mod chunk;
 mod codec;
+mod consolidated;
 mod dataset;
 mod decode;
 mod inspect;

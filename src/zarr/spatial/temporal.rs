@@ -7,10 +7,12 @@ use pgrx::pg_sys::panic::{ErrorReport, ErrorReportable};
 use pgrx::prelude::*;
 use supabase_wrappers::prelude::{ForeignDataWrapper, Row};
 
+use super::super::chunk::IndexBounds;
 use super::super::selectors::{DimensionSelectors, OPT_DIMENSION_SELECTORS};
 use super::super::zarr_fdw::ZarrFdw;
 use super::super::{ZarrFdwError, ZarrFdwResult};
 use super::catalog::{load_zarr_foreign_table, load_zarr_foreign_table_with_selectors};
+use super::grid::HorizontalAxes;
 use super::point::numeric_cell_to_f64;
 use super::postgis::{MAX_COVERAGE_CANDIDATES, PostgisCatalog};
 use super::zonal::{
@@ -357,7 +359,7 @@ fn visit_prepared_scan(
             srid: crs.epsg,
         });
     }
-    let Some((window_axes, horizontal_bounds, _spatial_candidates)) = fdw
+    let Some((window_axes, horizontal_bounds, spatial_candidates)) = fdw
         .spatial_time_horizontal_window(
             envelope.xmin,
             envelope.ymin,
@@ -384,7 +386,17 @@ fn visit_prepared_scan(
     let exact_time_indices = selection.time_indices;
     fdw.restrict_to_axis_bounds(selection.bounds)?;
 
-    let mut candidates = Vec::with_capacity(MAX_COVERAGE_CANDIDATES);
+    // Rectilinear coordinates are identical at each time index. Build the
+    // mask only after validating the full space/time request against the cap.
+    let coverage = horizontal_coverage(
+        fdw,
+        postgis,
+        region_ewkb,
+        crs.epsg,
+        window_axes,
+        horizontal_bounds,
+        spatial_candidates,
+    )?;
     let mut row = Row::new();
     let mut visited = 0usize;
     while <ZarrFdw as ForeignDataWrapper<ZarrFdwError>>::iter_scan(fdw, &mut row)?.is_some() {
@@ -400,6 +412,9 @@ fn visit_prepared_scan(
         };
         let x_index = axis_index(indices, layout.horizontal.x, "x")?;
         let y_index = axis_index(indices, layout.horizontal.y, "y")?;
+        if !coverage.contains(x_index, y_index)? {
+            continue;
+        }
         let value = row
             .iter()
             .find(|(name, _)| name.as_str() == value_column)
@@ -412,7 +427,7 @@ fn visit_prepared_scan(
             .as_ref()
             .map(numeric_cell_to_f64)
             .transpose()?;
-        candidates.push(TemporalCellRow {
+        visitor(TemporalCellRow {
             time: times[time_position].0,
             x: fdw.spatial_coordinate_at_index(layout.horizontal.x, x_index)?,
             y: fdw.spatial_coordinate_at_index(layout.horizontal.y, y_index)?,
@@ -421,27 +436,7 @@ fn visit_prepared_scan(
             x_index: pg_index("x", x_index)?,
             y_index: pg_index("y", y_index)?,
             srid: crs.epsg,
-        });
-        if candidates.len() == MAX_COVERAGE_CANDIDATES {
-            visit_covered_batch(
-                postgis,
-                region_ewkb,
-                fdw,
-                crs.epsg,
-                &mut candidates,
-                visitor,
-            )?;
-        }
-    }
-    if !candidates.is_empty() {
-        visit_covered_batch(
-            postgis,
-            region_ewkb,
-            fdw,
-            crs.epsg,
-            &mut candidates,
-            visitor,
-        )?;
+        })?;
     }
 
     Ok(TemporalVisitSummary {
@@ -450,38 +445,67 @@ fn visit_prepared_scan(
     })
 }
 
-fn visit_covered_batch(
+/// A single mask indexed by semantic Y row then X column, independent of
+/// the native order of the time and spatial axes or chunk traversal.
+struct CoverageMask {
+    bounds: [IndexBounds; 2],
+    cells: Vec<bool>,
+}
+
+impl CoverageMask {
+    fn contains(&self, x: usize, y: usize) -> ZarrFdwResult<bool> {
+        let [xb, yb] = self.bounds;
+        if !(xb.start..=xb.end).contains(&x) || !(yb.start..=yb.end).contains(&y) {
+            return Err(ZarrFdwError::InvalidMetadata(
+                "emitted spatial index outside the horizontal mask".to_string(),
+            ));
+        }
+        // Both extents and their product were checked by spatial_time_selection.
+        let offset = (y - yb.start) * (xb.end - xb.start + 1) + (x - xb.start);
+        Ok(self.cells[offset])
+    }
+}
+
+fn horizontal_coverage(
+    fdw: &mut ZarrFdw,
     postgis: &PostgisCatalog,
     region_ewkb: &[u8],
-    fdw: &mut ZarrFdw,
     srid: i32,
-    candidates: &mut Vec<TemporalCellRow>,
-    visitor: &mut impl FnMut(TemporalCellRow) -> ZarrFdwResult<()>,
-) -> ZarrFdwResult<()> {
-    fdw.spatial_check_for_interrupt()?;
-    let centers = candidates
-        .iter()
-        .map(|cell| (cell.x, cell.y))
-        .collect::<Vec<_>>();
-    let covered = postgis.covers_ewkb_geometry_points(
-        region_ewkb,
-        fdw.spatial_array_path(),
-        srid,
-        &centers,
-    )?;
-    if covered.len() != candidates.len() {
-        return Err(ZarrFdwError::InvalidGeometry(format!(
-            "PostGIS returned {} polygon coverage results for {} spatiotemporal candidate cells",
-            covered.len(),
-            candidates.len()
-        )));
-    }
-    for (cell, covered) in candidates.drain(..).zip(covered) {
-        if covered {
-            visitor(cell)?;
+    axes: HorizontalAxes,
+    bounds: [IndexBounds; 2],
+    count: usize,
+) -> ZarrFdwResult<CoverageMask> {
+    let [xb, yb] = bounds;
+    let width = xb.end - xb.start + 1;
+    let mut cells = Vec::with_capacity(count);
+    let mut centers = Vec::with_capacity(count.min(MAX_COVERAGE_CANDIDATES));
+    for i in 0..count {
+        if i.is_multiple_of(SPATIAL_INTERRUPT_POLL_CELLS) {
+            fdw.spatial_check_for_interrupt()?;
+        }
+        centers.push((
+            fdw.spatial_coordinate_at_index(axes.x, xb.start + i % width)?,
+            fdw.spatial_coordinate_at_index(axes.y, yb.start + i / width)?,
+        ));
+        if centers.len() == MAX_COVERAGE_CANDIDATES || i + 1 == count {
+            let covered = postgis.covers_ewkb_geometry_points(
+                region_ewkb,
+                fdw.spatial_array_path(),
+                srid,
+                &centers,
+            )?;
+            if covered.len() != centers.len() {
+                return Err(ZarrFdwError::InvalidGeometry(format!(
+                    "PostGIS returned {} polygon coverage results for {} spatiotemporal candidate cells",
+                    covered.len(),
+                    centers.len()
+                )));
+            }
+            cells.extend(covered);
+            centers.clear();
         }
     }
-    Ok(())
+    Ok(CoverageMask { bounds, cells })
 }
 
 fn axis_index(indices: &[usize], axis: usize, name: &str) -> ZarrFdwResult<usize> {
@@ -498,4 +522,31 @@ fn pg_index(name: &str, index: usize) -> ZarrFdwResult<i64> {
             "spatiotemporal {name} index exceeds PostgreSQL bigint range"
         ))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn horizontal_mask_uses_global_indices_regardless_of_scan_order() {
+        let mask = CoverageMask {
+            bounds: [
+                IndexBounds { start: 8, end: 10 },
+                IndexBounds { start: 2, end: 3 },
+            ],
+            cells: vec![true, false, false, false, true, true],
+        };
+        for (x, y, expected) in [
+            (9, 3, true),
+            (9, 2, false),
+            (10, 3, true),
+            (8, 3, false),
+            (8, 2, true),
+        ] {
+            assert_eq!(mask.contains(x, y).unwrap(), expected);
+        }
+        assert!(mask.contains(11, 2).is_err());
+        assert!(mask.contains(8, 1).is_err());
+    }
 }

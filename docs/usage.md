@@ -125,6 +125,8 @@ Chunk execution is bounded by three optional server settings:
 Reads are prefetched in deterministic chunk order without background tasks.
 S3 and HTTP(S) use the configured read concurrency; local stores use one
 effective read at a time while retaining the same byte and cache limits.
+Direct chunks of one required coordinate vector can load concurrently within
+the count and encoded-byte limits. Decoding still follows coordinate order.
 The compressed cache belongs to one query execution, so bytes never cross
 roles, credentials, server changes, or queries. A rescan within the same query
 can reuse cached chunks.
@@ -316,6 +318,33 @@ explicit selector-aware overloads to use selector-bearing tables. For those
 spatial overloads, operation-owned X/Y dimensions, plus Time for by-time
 operations, cannot be selected through `dimension_selectors`; every auxiliary
 dimension must resolve to zero or one exact index.
+
+### Use a consolidated Zarr v2 snapshot
+
+For an immutable store with a complete, matching root `.zmetadata`, enable
+consolidated reads on an ordinary v2 foreign table.
+
+```sql
+ALTER FOREIGN TABLE temperature OPTIONS (ADD consolidated_v2 'true');
+EXPLAIN (ANALYZE, COSTS OFF)
+SELECT count(*), sum(value) FROM temperature WHERE x = 110 AND y = 20;
+ALTER FOREIGN TABLE temperature OPTIONS (DROP consolidated_v2);
+```
+
+The default is `false`. When enabled, the scan reads one format-1 JSON object
+of at most 1 MiB. Its `metadata` map must contain only v2 `.zgroup`, `.zarray`
+and `.zattrs` documents at safe, distinct paths. The scan uses that map for
+the value array, ancestors, coordinates, attributes and spatial CRS. Absent
+optional attributes stay absent. Missing required metadata, ambiguous nodes
+or an unreadable manifest fail the query. The scan never checks loose files
+for updates or falls back to them. Coordinate and value chunks still come
+from the store. Publish chunks and metadata together under a versioned path.
+A stale manifest can silently give incorrect results.
+
+`EXPLAIN ANALYZE` shows `Zarr Metadata Source` and the actual metadata GET
+count. This option does not change inspection functions or enable consolidated
+v3 or OME multiscale selection. [Measure the tradeoff](performance.md) before
+enabling it for a store with many unrelated arrays.
 
 ### Zarr v3 subset
 
@@ -667,6 +696,40 @@ value is SQL `NULL`. `valid_count`, `min`, `max`, `sum`, and `avg` ignore decode
 NULL values. With no valid values, `valid_count` is zero and the numeric
 aggregates are NULL. Values and aggregates are widened to `double precision`.
 
+### Calculate statistics for many polygons
+
+```sql
+WITH input AS (
+  SELECT array_agg(id ORDER BY id) AS ids,
+         array_agg(ST_AsEWKB(geom) ORDER BY id) AS regions
+  FROM parcels
+)
+SELECT input.ids[s.region_index] AS id, s.count, s.valid_count, s.avg
+FROM input CROSS JOIN LATERAL zarr_zonal_stats_batch(
+  'public.temperature', input.regions, '{"time":{"index":1}}'
+) AS s
+ORDER BY id;
+```
+
+Use a unique ordering key for both arrays. The function accepts
+`(foreign_table text, regions_ewkb bytea[], dimension_selectors text DEFAULT '{}')`.
+It returns `region_index bigint` followed by the seven `zarr_zonal_stats`
+columns above. The index is one-based input order, like `WITH ORDINALITY`,
+even for arrays with a different lower bound. Duplicates and overlapping
+polygons each have their own statistics. An empty array produces zero rows.
+A valid polygon outside the grid produces one row with zero counts and
+NULL aggregates. A NULL entry or invalid polygon fails the whole batch.
+
+One call shares metadata and coordinates. It visits the logical chunks touched
+by individual envelopes in native axis order, checking cell centers separately
+for each polygon. With v3 sharding, these are inner chunks. One shard can
+serve multiple byte ranges. The selector-aware single-polygon rules apply to every
+region. The batch accepts up to 4,096 polygons, 8 MiB per EWKB, 16 MiB total
+EWKB and 262,144 region/chunk pairs. Both the sum of candidate cells across
+regions and the sum of scanned cells across merged per-chunk windows must fit
+within 10,000,000 cells each. For larger jobs, divide parcels into batches
+of nearby regions. See [the runnable query](../examples/demo.sql).
+
 ### Add a time range to polygon queries
 
 For an array with one discovered time dimension, use
@@ -775,7 +838,8 @@ each selected logical time index; a slice with no covered or valid values has
 zero counts and NULL numeric aggregates. If no stored timestamp falls in the
 requested range, both functions return no rows.
 
-The spatial-time candidate window is limited to 10,000,000 logical cells,
+The by-time functions compute cell-center coverage once per call and reuse it
+across the selected time steps. The spatial-time candidate window is limited to 10,000,000 logical cells,
 `zarr_cells_by_time` returns at most 1,000,000 rows, and at most 1,000,000 time
 slices may be selected. These functions preserve the same PostGIS boundary,
 CRS, privilege, scientific-decoding, cache, and cancellation rules as the
@@ -895,6 +959,11 @@ semantics. `count(*)` includes matching logical cells whose value is NULL;
 `count(column)`, `sum`, `avg`, `min`, and `max` ignore NULL. Non-count
 aggregates return NULL for an empty or all-NULL selection.
 
+Unfiltered value reductions can process contiguous runs of cells. A plain
+`count(*)` without selectors or CF decoding counts the logical extent of
+each validated chunk, excluding physical edge padding. This still reads
+and validates the payload, so a damaged chunk remains a query error.
+
 Pushdown currently applies only to scalar aggregates over plain columns. A
 query with `GROUP BY`, `DISTINCT`, an aggregate `FILTER` or `HAVING` clause, an
 aggregate expression such as `sum(temperature + 1)`, or a predicate the wrapper
@@ -928,8 +997,9 @@ single Foreign Scan or retains a local Aggregate node.
 - A foreign-table scan still represents one value array and at most one queried
   non-dimension value column. Multi-variable scans and functional `bands`
   execution are not supported.
-- Spatial functions are limited to rank-2 rectilinear arrays with one discovered
-  horizontal x/longitude axis and one y/latitude axis. Polygon operations use
+- Spatial functions need a rectilinear array with one discovered horizontal
+  x/longitude axis and one y/latitude axis. Legacy calls require rank 2.
+  Selector-aware and by-time calls support additional dimensions as described above. Polygon operations use
   center coverage only. They do not implement cell-footprint or area-weighted
   statistics, geographic distance, interpolation, curvilinear coordinates,
   rotated grids, or topology repair.
@@ -939,7 +1009,7 @@ single Foreign Scan or retains a local Aggregate node.
 - Raw, gzip, zlib, and Blosc/LZ4 chunk compression is supported for v2. The v3
   subset supports the ordered `transpose`, `bytes`, `gzip`, bounded Blosc, or
   bounded Zstandard, and `crc32c` pipeline described above.
-- Non-empty v2 filters, Fortran order, consolidated metadata, storage
+- Non-empty v2 filters, Fortran order, consolidated v3 metadata, storage
   transformers, writes, and OME-Zarr semantics outside the bounded 0.5
   multiscale subset above are not supported.
 - `LIMIT` alone does not prevent coordinate metadata loading; use selective
