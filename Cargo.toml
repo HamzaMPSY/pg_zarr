@@ -1,0 +1,60 @@
+[package]
+name = "pg_zarr"
+version = "0.1.0"
+description = "Query Zarr arrays with PostgreSQL and PostGIS"
+authors = ["HamzaMPSY"]
+repository = "https://github.com/HamzaMPSY/pg_zarr"
+license = "Apache-2.0"
+publish = false
+edition.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[workspace]
+resolver = "3"
+members = ["vendor/supabase-wrappers", "vendor/supabase-wrappers-macros"]
+default-members = ["."]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.97.1"
+
+[features]
+default = ["pg16"]
+pg14 = ["pgrx/pg14", "pgrx-tests/pg14", "supabase-wrappers/pg14"]
+pg15 = ["pgrx/pg15", "pgrx-tests/pg15", "supabase-wrappers/pg15"]
+pg16 = ["pgrx/pg16", "pgrx-tests/pg16", "supabase-wrappers/pg16"]
+pg17 = ["pgrx/pg17", "pgrx-tests/pg17", "supabase-wrappers/pg17"]
+pg18 = ["pgrx/pg18", "pgrx-tests/pg18", "supabase-wrappers/pg18"]
+pg_test = []
+
+[dependencies]
+pgrx = "=0.19.2"
+supabase-wrappers = { path = "vendor/supabase-wrappers", default-features = false }
+async-compression = { version = "0.3.15", features = ["tokio", "gzip", "zlib"] }
+aws-config = { version = "1.8.6", features = ["behavior-version-latest"] }
+aws-sdk-s3 = "1.86.0"
+blosc-rs = { version = "0.4.0", features = ["lz4"] }
+cap-std = "3.4.5"
+chrono = "0.4"
+crc32c = "0.6.8"
+futures-util = "0.3.31"
+http = "1"
+libc = "0.2"
+lru = "0.12.5"
+reqwest = { version = "0.12.12", default-features = false, features = ["rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1.0.86"
+thiserror = "1.0.48"
+tokio = { version = "1", features = ["full"] }
+tokio-util = { version = "0.7", features = ["full"] }
+url = "2.3"
+zstd = { version = "0.13.3", default-features = false }
+
+[dev-dependencies]
+pgrx-tests = "=0.19.2"
+
+[profile.release]
+lto = "thin"

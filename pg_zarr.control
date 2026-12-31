@@ -1,0 +1,4 @@
+comment = 'Read Zarr arrays from PostgreSQL with optional PostGIS sampling and zonal statistics'
+default_version = '@CARGO_VERSION@'
+relocatable = true
+superuser = true

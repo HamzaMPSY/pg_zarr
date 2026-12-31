@@ -1,0 +1,16 @@
+pg_zarr
+Copyright 2026 HamzaMPSY and contributors
+
+This distribution includes modified code from Supabase Wrappers
+(https://github.com/supabase/wrappers), Copyright Supabase Inc. and
+contributors, licensed under the Apache License, Version 2.0.
+
+The Zarr implementation, documentation, fixtures and adapted FDW framework
+originate from HamzaMPSY/wrappers commit 0e4701def6de073e4e5002415c83e7a7409156e0
+(based on supabase/wrappers commit 2a1cb0140a89d88ae16772b9a91dccb9a5a403e7).
+Changes include standalone packaging, registration and catalog lookups,
+query-local metrics, CRS discovery, tests and documentation.
+
+The two vendor crates are private build dependencies. Their source and
+license files are included so pg_zarr can build independently. This project
+is maintained independently of Supabase.
