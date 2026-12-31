@@ -12,6 +12,12 @@ Query Zarr arrays from PostgreSQL and calculate point samples and polygon statis
 
 ## Query real Sentinel and weather data
 
+[Run the direct HTTPS benchmark](docs/earth.md#direct-https-benchmark) to measure public Sentinel-1, Sentinel-2 and ERA5 reads **inside PostgreSQL**. It reports the request count, transferred object bytes and elapsed time, then checks every result against independently decoded remote chunks.
+
+```sh
+uv run --python 3.11 --script examples/earth/https.py --repeat 3 > remote-results.json
+```
+
 [Try the Earth observation guide](docs/earth.md) for a country and nine districts, 1,000 farm fields, hourly provincial temperature or your own GeoJSON polygons. With pg_zarr, PostGIS and uv installed, run the following from the checkout.
 
 ```sh

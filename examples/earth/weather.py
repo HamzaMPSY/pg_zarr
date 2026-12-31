@@ -15,7 +15,7 @@ STORE = "https://storage.googleapis.com/gcp-public-data-arco-era5/ar/full_37-1h-
 EPOCH = datetime(1900, 1, 1, tzinfo=timezone.utc)
 
 
-def _check_hour(index, values, xs, ys):
+def original_hour(index):
     """Independently decode the original global Blosc chunk, outside PostgreSQL."""
     from numcodecs import blosc
 
@@ -24,6 +24,11 @@ def _check_hour(index, values, xs, ys):
     if int.from_bytes(raw[4:8], "little") != original.nbytes:
         raise ValueError("Unexpected ERA5 decoded chunk length")
     blosc.decompress(raw, original)
+    return original
+
+
+def _check_hour(index, values, xs, ys):
+    original = original_hour(index)
     subset = original[np.ix_(360 - ys, xs % 1440)]
     np.testing.assert_array_equal(values, subset)
 

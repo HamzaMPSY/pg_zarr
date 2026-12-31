@@ -262,9 +262,10 @@ name aliases. Incompatible recognized signals fail instead of being guessed.
 Names such as `depth`, `height`, `altitude`, `level`, `lev`, and `z` are vertical
 aliases, while band and channel remain distinct roles.
 
-Supported v2 value mappings are `<f4` to `real`, `<f8` to `double precision`,
+Supported v2 value mappings are `|u1` to `smallint`, `<u2` to `integer`,
+`<f4` to `real`, `<f8` to `double precision`,
 `|i1`/`<i1` to PostgreSQL internal `"char"`, `<i2` to `smallint`, `<i4` to
-`integer`, and `<i8` to `bigint`. The corresponding supported v3 identifiers
+`integer`, and `<i8` to `bigint`. Unsigned v2 values widen to preserve 255 and 65,535. Supported v3 identifiers
 are `float32`, `float64`, `int8`, `int16`, `int32`, and `int64`. A coordinate
 classified as time must be declared `timestamptz`; every other currently
 supported numeric coordinate must be `double precision`. Dimension columns do
@@ -356,12 +357,13 @@ levels range from 0 through 9, and CRC32C uses its four-byte little-endian
 trailer. Codec stages cannot be duplicated or reordered. Multi-byte values
 must declare little-endian byte order in the `bytes` codec.
 
-The v3 Blosc codec accepts the compiled `blosclz`, `lz4`, and `lz4hc` cnames,
+Zarr v2 Blosc reads support Zstandard, including bitshuffled unsigned
+pixels from the EOPF Sentinel example. The v3 Blosc codec accepts `blosclz`, `lz4`, and `lz4hc` cnames,
 compression levels from 0 through 9, `noshuffle`, `shuffle`, or `bitshuffle`,
 and a non-negative `blocksize`. A positive `typesize` is required for byte or
 bit shuffle and optional for `noshuffle`. The spec-defined `zstd`, `snappy`,
-and `zlib` Blosc cnames are rejected before any chunk read because they are not
-enabled in this build. This is independent of the supported Zarr v3 `zstd`
+and `zlib` Blosc cnames are rejected by the v3 metadata validator before
+any chunk read. This is independent of the supported Zarr v3 `zstd`
 codec.
 
 The v3 Zstandard codec requires a compression `level` from -131072 through 22
@@ -587,6 +589,13 @@ the root `ID["EPSG", ...]` clause of WKT2 in `spatial_ref` or `crs_wkt`.
 Nested WKT identifiers, such as the geographic base CRS inside a projected
 CRS, are not treated as the array CRS. Conflicting identifiers fail closed.
 
+For a rectilinear grid whose CRS is documented only in its external catalog,
+set a foreign table option such as `spatial_srid '32631'`. Verify the native
+coordinate axes and EPSG code first. This declares the existing coordinates.
+It does not move the grid or geocode a sensor image. A disagreement with a
+resolved EPSG code, an unresolved WKT-only CRS or a missing grid mapping still
+fails. An omitted option retains strict metadata-only resolution.
+
 `nearest` independently selects the closest stored x and y coordinate. A tie is
 resolved to the lower logical array index, including on descending axes.
 `exact` returns a sample only when the transformed point exactly matches both
@@ -729,6 +738,15 @@ EWKB and 262,144 region/chunk pairs. Both the sum of candidate cells across
 regions and the sum of scanned cells across merged per-chunk windows must fit
 within 10,000,000 cells each. For larger jobs, divide parcels into batches
 of nearby regions. See [the runnable query](../examples/demo.sql).
+
+For a successful batch call, `SET LOCAL client_min_messages = debug1` inside
+a transaction exposes one `pg_zarr batch` JSON message. It includes the
+storage backend, cumulative metadata, coordinate and data GET counts,
+encoded object bytes, present and missing chunks and cells examined.
+This covers all windows of the function scan. The counters describe object
+reads at the FDW level and exclude transport headers and client verification.
+The HTTP backend reports `http` for both HTTPS and explicitly enabled HTTP.
+See the [direct HTTPS benchmark](earth.md#direct-https-benchmark).
 
 ### Add a time range to polygon queries
 

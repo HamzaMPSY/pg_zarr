@@ -101,3 +101,39 @@ fn preserves_undeclared_non_finite_float_values() {
         Some(f64::INFINITY)
     );
 }
+
+#[test]
+fn unsigned_cf_masks_only_declared_codes_before_unpacking() {
+    // A Zarr storage fill of zero alone does not declare a CF sentinel.
+    let packing = attributes(json!({"scale_factor": 0.0001, "add_offset": -0.1}));
+    let decoder = ScientificValueDecoder::from_attributes(DType::U16, &packing).unwrap();
+    assert_eq!(decoder.decode(&[0, 0]).unwrap(), Some(-0.1));
+    assert!((decoder.decode(&[255, 255]).unwrap().unwrap() - 6.4535).abs() < 1e-12);
+
+    let decoder = ScientificValueDecoder::from_attributes(
+        DType::U16,
+        &attributes(json!({
+            "_FillValue": 0, "missing_value": 65535, "valid_range": [0, 65535],
+            "scale_factor": 0.5, "add_offset": 1.0
+        })),
+    )
+    .unwrap();
+    assert_eq!(decoder.decode(&[0, 0]).unwrap(), None);
+    assert_eq!(decoder.decode(&[255, 255]).unwrap(), None);
+    assert_eq!(decoder.decode(&[0, 128]).unwrap(), Some(16385.0));
+
+    let decoder = ScientificValueDecoder::from_attributes(
+        DType::U8,
+        &attributes(json!({"valid_min":128, "valid_max":255})),
+    )
+    .unwrap();
+    assert_eq!(decoder.decode(&[127]).unwrap(), None);
+    assert_eq!(decoder.decode(&[255]).unwrap(), Some(255.0));
+    for attrs in [
+        json!({"_FillValue": -1}),
+        json!({"missing_value": 256}),
+        json!({"valid_range":[0, 256]}),
+    ] {
+        assert!(ScientificValueDecoder::from_attributes(DType::U8, &attributes(attrs)).is_err());
+    }
+}

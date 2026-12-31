@@ -44,7 +44,9 @@ fn zarr_zonal_stats_batch(
         .map_err(ErrorReport::from)
         .unwrap_or_report();
     let rows = with_zonal_scan(foreign_table, Some(dimension_selectors), |fdw, postgis| {
-        reduce_batch(fdw, postgis, &regions)
+        let rows = reduce_batch(fdw, postgis, &regions)?;
+        fdw.report_batch_io();
+        Ok(rows)
     })
     .map_err(ErrorReport::from)
     .unwrap_or_report();

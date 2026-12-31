@@ -36,7 +36,7 @@ supabase-wrappers = { path = "vendor/supabase-wrappers", default-features = fals
 async-compression = { version = "0.3.15", features = ["tokio", "gzip", "zlib"] }
 aws-config = { version = "1.8.6", features = ["behavior-version-latest"] }
 aws-sdk-s3 = "1.86.0"
-blosc-rs = { version = "0.4.0", features = ["lz4"] }
+blosc-rs = { version = "0.4.0", features = ["lz4", "zstd"] }
 cap-std = "3.4.5"
 chrono = "0.4"
 crc32c = "0.6.8"

@@ -90,6 +90,7 @@ const OPT_BANDS: &str = "bands";
 const OPT_TIME_UNIT: &str = "time_unit";
 const OPT_TIME_ORIGIN: &str = "time_origin";
 const OPT_TIME_FROM_ATTRS: &str = "time_from_attrs";
+const OPT_SPATIAL_SRID: &str = "spatial_srid";
 const OPT_DECODE_CF: &str = "decode_cf";
 const OPT_MAX_CONCURRENT_READS: &str = "max_concurrent_reads";
 const OPT_MAX_INFLIGHT_BYTES: &str = "max_inflight_bytes";
@@ -325,6 +326,7 @@ pub(crate) struct ZarrFdw {
     // selected value array attributes retained for operation-layer metadata
     // such as strict CRS resolution
     array_attributes: Map<String, JsonValue>,
+    spatial_srid: Option<i32>,
     // Retain the same authority for later spatial CRS lookups.
     consolidated: Option<ConsolidatedV2>,
     // explicit OME-Zarr 0.5 selection, retained for EXPLAIN ANALYZE only
@@ -658,8 +660,8 @@ fn expected_value_pg_type(dtype: DType, decode_cf: bool) -> (pg_sys::Oid, &'stat
         DType::F32 => (pg_sys::FLOAT4OID, "real"),
         DType::F64 => (pg_sys::FLOAT8OID, "double precision"),
         DType::I8 => (pg_sys::CHAROID, r#""char""#),
-        DType::I16 => (pg_sys::INT2OID, "smallint"),
-        DType::I32 => (pg_sys::INT4OID, "integer"),
+        DType::I16 | DType::U8 => (pg_sys::INT2OID, "smallint"),
+        DType::I32 | DType::U16 => (pg_sys::INT4OID, "integer"),
         DType::I64 => (pg_sys::INT8OID, "bigint"),
     }
 }
@@ -794,6 +796,8 @@ impl ZarrFdw {
         Ok(match dt {
             DType::F32 => Cell::F32(f32::from_le_bytes(b.try_into().map_err(|_| ok(4))?)),
             DType::F64 => Cell::F64(f64::from_le_bytes(b.try_into().map_err(|_| ok(8))?)),
+            DType::U8 => Cell::I16(u8::from_le_bytes(b.try_into().map_err(|_| ok(1))?).into()),
+            DType::U16 => Cell::I32(u16::from_le_bytes(b.try_into().map_err(|_| ok(2))?).into()),
             DType::I8 => Cell::I8(b.first().copied().ok_or_else(|| ok(1))? as i8),
             DType::I16 => Cell::I16(i16::from_le_bytes(b.try_into().map_err(|_| ok(2))?)),
             DType::I32 => Cell::I32(i32::from_le_bytes(b.try_into().map_err(|_| ok(4))?)),
@@ -1200,6 +1204,7 @@ impl ZarrFdw {
                 .as_deref()
                 .zip(mapping_attributes.as_ref())
                 .map(|(path, attributes)| GridMappingMetadata { path, attributes }),
+            self.spatial_srid,
         )
     }
 
@@ -2423,6 +2428,28 @@ impl ZarrFdw {
         Ok(())
     }
 
+    /// EXPLAIN sees only a Function Scan for the batch SRF. Expose the
+    /// cumulative I/O counters at DEBUG1, never paths, coordinates or keys.
+    /// chunks_selected belongs to the last window, so omit it here.
+    pub(super) fn report_batch_io(&self) {
+        let m = self.metrics_snapshot();
+        pgrx::debug1!(
+            "pg_zarr batch {}",
+            serde_json::json!({
+                "backend": self.store.backend_label(),
+                "gets": m.total_get_calls(),
+                "metadata_gets": m.metadata_get_calls,
+                "coordinate_gets": m.coordinate_get_calls,
+                "data_gets": m.data_get_calls,
+                "encoded_bytes": m.total_encoded_bytes(),
+                "data_bytes": m.data_encoded_bytes,
+                "chunks_present": m.chunks_present,
+                "chunks_missing": m.chunks_missing,
+                "cells_examined": m.logical_cells_examined,
+            })
+        );
+    }
+
     fn metrics_snapshot(&self) -> ZarrScanMetrics {
         let mut metrics = self.metrics.clone();
         metrics.data_get_calls = metrics
@@ -3241,6 +3268,21 @@ fn consolidated_option(options: &HashMap<String, String>, multiscale: bool) -> Z
     Ok(enabled)
 }
 
+fn spatial_srid_option(options: &HashMap<String, String>) -> ZarrFdwResult<Option<i32>> {
+    options
+        .get(OPT_SPATIAL_SRID)
+        .map(|raw| {
+            raw.parse::<i32>()
+                .ok()
+                .filter(|n| *n > 0 && raw.bytes().all(|b| b.is_ascii_digit()))
+                .ok_or_else(|| ZarrFdwError::InvalidOptionValue {
+                    option: OPT_SPATIAL_SRID.to_string(),
+                    message: "expected a positive integer SRID".to_string(),
+                })
+        })
+        .transpose()
+}
+
 fn boolean_table_option(options: &HashMap<String, String>, name: &str) -> ZarrFdwResult<bool> {
     options
         .get(name)
@@ -3359,6 +3401,7 @@ impl ForeignDataWrapper<ZarrFdwError> for ZarrFdw {
             array_dir: String::new(),
             axes: Vec::new(),
             array_attributes: Map::new(),
+            spatial_srid: None,
             consolidated: None,
             selected_ome_level: None,
             axis_roles: Vec::new(),
@@ -3593,6 +3636,7 @@ impl ForeignDataWrapper<ZarrFdwError> for ZarrFdw {
             options.contains_key(OPT_TIME_UNIT),
             options.contains_key(OPT_TIME_ORIGIN),
         )?;
+        self.spatial_srid = spatial_srid_option(options)?;
         let decode_cf = boolean_table_option(options, OPT_DECODE_CF)?;
 
         let multiscale_selection = multiscale_selection_options(options)?;
@@ -3937,6 +3981,7 @@ impl ForeignDataWrapper<ZarrFdwError> for ZarrFdw {
         self.array_dir.clear();
         self.axes.clear();
         self.array_attributes.clear();
+        self.spatial_srid = None;
         self.consolidated = None;
         self.selected_ome_level = None;
         self.chunk_bytes.clear();
@@ -3993,6 +4038,7 @@ impl ForeignDataWrapper<ZarrFdwError> for ZarrFdw {
                         .collect::<HashMap<_, _>>();
                     let multiscale = multiscale_selection_options(&table_options)?;
                     consolidated_option(&table_options, multiscale.is_some())?;
+                    spatial_srid_option(&table_options)?;
                     if let Some(v) = option_value(&options, OPT_TIME_UNIT) {
                         TimeSpec::from_legacy_options(Some(&v), None)?;
                     }
@@ -4328,11 +4374,27 @@ mod unit_tests {
     }
 
     #[test]
+    fn unsigned_cells_widen_without_sign_extension() {
+        assert!(matches!(
+            ZarrFdw::value_cell(DType::U8, &[255]),
+            Ok(Cell::I16(255))
+        ));
+        assert!(matches!(
+            ZarrFdw::value_cell(DType::U16, &[255, 255]),
+            Ok(Cell::I32(65535))
+        ));
+        assert!(ZarrFdw::value_cell(DType::U8, &[]).is_err());
+        assert!(ZarrFdw::value_cell(DType::U16, &[1]).is_err());
+    }
+
+    #[test]
     fn value_dtypes_map_to_exact_postgres_types() {
         let cases = [
             (DType::F32, pg_sys::FLOAT4OID, "real"),
             (DType::F64, pg_sys::FLOAT8OID, "double precision"),
             (DType::I8, pg_sys::CHAROID, r#""char""#),
+            (DType::U8, pg_sys::INT2OID, "smallint"),
+            (DType::U16, pg_sys::INT4OID, "integer"),
             (DType::I16, pg_sys::INT2OID, "smallint"),
             (DType::I32, pg_sys::INT4OID, "integer"),
             (DType::I64, pg_sys::INT8OID, "bigint"),

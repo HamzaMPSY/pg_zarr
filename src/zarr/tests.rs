@@ -1056,6 +1056,28 @@ mod tests {
     }
 
     #[pg_test]
+    fn zarr_spatial_srid_option_cannot_override_native_metadata() {
+        install_postgis_in_test_schema();
+        create_local_e2e_wrapper();
+        create_local_e2e_server("srid_store", "e2e.zarr");
+        create_local_time_y_x_table("srid_cube", "srid_store", "nested/raw", true);
+        for bad in ["0", "-1", "EPSG:4326", "1.0", "2147483648"] {
+            let err = capture_query_error(&format!(
+                "ALTER FOREIGN TABLE srid_cube OPTIONS (ADD spatial_srid '{bad}')"
+            ));
+            assert!(err.contains("spatial_srid"), "{err}");
+        }
+        Spi::run("ALTER FOREIGN TABLE srid_cube OPTIONS (ADD spatial_srid '4326')").unwrap();
+        let query = r#"SELECT srid FROM zarr_zonal_stats_batch(
+            'srid_cube', ARRAY[zarr_gis.ST_AsEWKB(zarr_gis.ST_MakeEnvelope(110,20,130,40,3857))],
+            '{"time":{"index":1}}')"#;
+        let err = capture_query_error(query);
+        assert!(err.contains("conflicting EPSG identifiers"), "{err}");
+        Spi::run("ALTER FOREIGN TABLE srid_cube OPTIONS (SET spatial_srid '3857')").unwrap();
+        assert_eq!(Spi::get_one::<i32>(query).unwrap(), Some(3857));
+    }
+
+    #[pg_test]
     fn zarr_local_batch_matches_individual_zones_with_duplicates_holes_and_fill() {
         install_postgis_in_test_schema();
         create_local_e2e_wrapper();

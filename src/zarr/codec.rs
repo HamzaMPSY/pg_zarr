@@ -2233,6 +2233,31 @@ mod tests {
     }
 
     #[test]
+    fn v2_eopf_blosc_zstd_bitshuffle_decodes_unsigned_pixels() {
+        use blosc_rs::{CompressAlgo, Encoder, Shuffle};
+
+        let raw: Vec<_> = (0..8192u16)
+            .flat_map(|i| (65535 - i % 1000).to_le_bytes())
+            .collect();
+        let encoded = Encoder::default()
+            .compressor(CompressAlgo::Zstd)
+            .typesize(2.try_into().unwrap())
+            .shuffle(Shuffle::Bit)
+            .compress(&raw)
+            .unwrap();
+        assert!(encoded.len() < raw.len());
+        let pipeline = CodecPipeline::from_v2(&Some(serde_json::json!({
+            "id":"blosc","cname":"zstd","shuffle":2,"clevel":3,"blocksize":0
+        })))
+        .unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let decoded = rt
+            .block_on(pipeline.decode_interruptible(encoded, &[64, 128], 2, || false))
+            .unwrap();
+        assert_eq!(decoded, CodecDecode::Decoded(raw));
+    }
+
+    #[test]
     fn v2_raw_gzip_zlib_and_blosc_decode_through_one_interface() {
         use async_compression::tokio::write::{GzipEncoder, ZlibEncoder};
         use blosc_rs::{CompressAlgo, Encoder};

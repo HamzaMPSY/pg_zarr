@@ -1,10 +1,54 @@
 # Country, administrative region and field statistics from Earth observation data
 
-The [runner](../examples/earth/run.py) reads real Sentinel imagery or ERA5 weather, prepares native-resolution Zarr windows and queries them through PostgreSQL and PostGIS. It reports one row per input region for each acquisition. The examples use public read access. They need no cloud account.
+Use the [direct HTTPS benchmark](#direct-https-benchmark) to measure PostgreSQL queries against remote Zarr objects. The [calibrated imagery examples](#local-window-examples) calculate NDVI and terrain-corrected radar statistics using temporary local windows. Both workflows use public read access without a cloud account.
 
-## Run it
+## Prerequisites
 
 Use a non-root account with [pg_zarr and PostGIS installed](development.md) for the PostgreSQL selected by `pg_config`. Install [uv](https://docs.astral.sh/uv/) for the pinned Python dependencies. Start from the repository root. Each run starts a disposable database on a private Unix socket and removes it on exit. The script writes JSON to stdout and progress to stderr. Choose new output filenames to avoid overwriting results with shell redirection.
+
+## Direct HTTPS benchmark
+
+Rebuild and install the extension from this revision before running the [benchmark](../examples/earth/https.py). The Zarr servers point directly to public HTTPS roots. PostgreSQL fetches the metadata, coordinates and selected chunks. Each repetition issues fresh queries. There is no local Zarr copy, loopback proxy or fallback. The temporary PostgreSQL instance holds catalog entries and query results.
+
+```sh
+uv run --python 3.11 --script examples/earth/https.py --repeat 3 > remote-results.json
+
+# Select a smaller workload
+uv run --python 3.11 --script examples/earth/https.py --cases fields weather --fields 100 --hours 1
+```
+
+The defaults cover all four cases, 1,000 fields, three hours and one pass. Choose 1–5 repetitions. The timer includes SQL execution, network reads and fetching and merging results. It excludes starting PostgreSQL, obtaining boundaries, preparing EWKB and independent verification. Provider or operating-system caches can affect repeated timings. The report shows each SQL scan, including the total number of FDW object GETs, the subset for data chunks and the encoded object bytes. These exclude transport overhead. The [reference checks](../examples/earth/https_reference.py) fetch additional objects outside the timer.
+
+- **radar** reads [Sentinel-1 VV GRD](https://stac.browser.user.eopf.eodc.eu/collections/sentinel-1-l1-grd/items/S1C_IW_GRDH_1SDV_20260831T054908_20260831T054933_009235_012594_EF8F) in sensor coordinates. The 2,048 × 2,048 window uses half-open index ranges [8192, 10240) on azimuth time and [12288, 14336) on ground range. The query captures the aggregate and `EXPLAIN ANALYZE` counters in one scan. Geographic polygon statistics require a geocoded radar product.
+- **fields** and **areas** query the [Sentinel-2 L2A red band](https://stac.browser.user.eopf.eodc.eu/collections/sentinel-2-l2a/items/S2C_MSIL2A_20260625T103621_N0512_R008_T31UFU_20260625T140409) at 10 m. The STAC item declares EPSG:32631. The verifier checks both coordinate vectors against that grid. The large polygon and multipart fixture are split at easting 681,920 m, a chunk edge between centers, to respect the ten-million-candidate limit per batch. The output merges counts and sums across the split.
+- Both satellite tests measure raw unsigned digital numbers (DN), including zeros. They do not apply cloud masks or radiometric calibration. These values cannot be interpreted as NDVI or terrain-corrected VV. The [EOPF sample service](https://zarr.eopf.copernicus.eu/services.html) hosts the native Zarr products. The pinned objects may change or expire.
+- **weather** queries [ERA5](https://github.com/google-research/arco-era5) hourly 2 m air temperature in kelvin directly on the geographic grid for the Netherlands and twelve provinces. The start is August 12, 2024 at noon UTC. Select 1–24 hours. These outlines lie east of Greenwich within the source's 0–360° longitude domain.
+
+For a separate rectangular check in a development database, use the [SQL script](../examples/earth/remote.sql). Both commands access the same public Google Cloud Storage objects. The second uses the S3 client with anonymous path-style requests over HTTPS.
+
+```sh
+psql -X -f examples/earth/remote.sql
+psql -X -v use_s3=true -f examples/earth/remote.sql
+```
+
+### Measured HTTPS queries
+
+PostgreSQL 14.13 and PostGIS 3.5.3 on ARM64 macOS, development build. The values below are medians of three passes per input. GETs and encoded bytes are per pass. All 1,042 region or window results matched independent source decodes.
+
+| Remote workload | Median | All GETs | Data GETs | Encoded bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Sentinel-1 VV, 4,194,304 native samples | 8.12 s | 2 | 1 | 5,197,380 |
+| Sentinel-2 B04, 1,000 Dutch fields | 15.82 s | 7 | 4 | 20,495,201 |
+| Sentinel-2 B04, polygon with hole and multipart area | 26.60 s | 13 | 7 | 26,775,958 |
+| ERA5, Netherlands and 12 provinces, 12 UTC | 4.78 s | 39 | 1 | 2,405,265 |
+| Same regions, 13 UTC | 4.60 s | 39 | 1 | 2,407,121 |
+| Same regions, 14 UTC | 4.73 s | 39 | 1 | 2,407,336 |
+
+The polygon with a hole covered 12,106,038 centers and the multipart area covered 379. The three combined times were 25.8142, 27.5831 and 26.5968 seconds. Splitting at a column boundary tightened the two envelopes enough to skip two of the nine data chunks intersecting the original envelope. Each ERA5 hour spent 38 of its 39 GETs on metadata and coordinates, including the time axis. The first 12 UTC run took 10.23 seconds. Network latency can vary substantially.
+
+These direct reads and the local examples below use different products, masks and timing boundaries. Compare runs with matching stores, variables, regions and selectors.
+
+## Local window examples
 
 ```sh
 # Verify tile boundaries, holes, missing data and input validation without downloading any geodata.
