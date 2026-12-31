@@ -40,13 +40,29 @@ impl HttpBackend {
     pub(super) fn new(raw: &str, allow_insecure_http: bool) -> ZarrFdwResult<Self> {
         let root = HttpStoreUrl::parse(raw, allow_insecure_http)?;
         Ok(Self {
-            client: Self::build_client(!allow_insecure_http, false)?,
+            client: Self::build_client(!allow_insecure_http, false, None)?,
             root,
             negotiate_http2: false,
         })
     }
 
-    fn build_client(https_only: bool, negotiate_http2: bool) -> ZarrFdwResult<Client> {
+    pub(super) fn reusable(
+        raw: &str,
+        negotiate_http2: bool,
+        readers: usize,
+    ) -> ZarrFdwResult<Self> {
+        Ok(Self {
+            root: HttpStoreUrl::parse(raw, false)?,
+            client: Self::build_client(true, negotiate_http2, Some(readers))?,
+            negotiate_http2,
+        })
+    }
+
+    fn build_client(
+        https_only: bool,
+        negotiate_http2: bool,
+        reuse_readers: Option<usize>,
+    ) -> ZarrFdwResult<Client> {
         let mut builder = Client::builder()
             .use_rustls_tls()
             .min_tls_version(reqwest::tls::Version::TLS_1_2)
@@ -63,6 +79,11 @@ impl HttpBackend {
             .user_agent(concat!("pg_zarr/", env!("CARGO_PKG_VERSION")));
         if !negotiate_http2 {
             builder = builder.http1_only();
+        }
+        if let Some(readers) = reuse_readers {
+            builder = builder
+                .pool_max_idle_per_host(readers.min(4))
+                .pool_idle_timeout(super::session::IDLE_LIMIT);
         }
         builder
             .build()
@@ -262,7 +283,7 @@ impl StorageBackend for HttpBackend {
     // first GET so the manifest and its chunks share the negotiated session.
     fn set_http2_negotiation(&mut self, enabled: bool) -> ZarrFdwResult<()> {
         if self.root.root.scheme() == "https" && self.negotiate_http2 != enabled {
-            self.client = Self::build_client(true, enabled)?;
+            self.client = Self::build_client(true, enabled, None)?;
             self.negotiate_http2 = enabled;
         }
         Ok(())

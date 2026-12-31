@@ -48,6 +48,7 @@ nav:
       - Calculate parcel averages: parcels.md
       - Connect your own array: connect.md
   - Working with large datasets:
+      - SQL and Python on the same Zarr cube: direct-sql.md
       - Sentinel and ERA5 examples: earth.md
       - Measure chunk reads: performance.md
   - Reference:

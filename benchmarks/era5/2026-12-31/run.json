@@ -1,0 +1,201 @@
+{
+  "started": "2026-12-31T20:22:29.950771+00:00",
+  "rounds": 5,
+  "workers": 4,
+  "store": "https://storage.googleapis.com/gcp-public-data-arco-era5/ar/full_37-1h-0p25deg-chunk-1.zarr-v3",
+  "array": "2m_temperature",
+  "index": 1092348,
+  "units": "K",
+  "boundaries": [
+    {
+      "url": "https://api.pdok.nl/kadaster/brk-bestuurlijke-gebieden/ogc/v1/collections/landgebied/items?f=json&limit=20",
+      "timestamp": "2026-12-31T20:22:30Z"
+    },
+    {
+      "url": "https://api.pdok.nl/kadaster/brk-bestuurlijke-gebieden/ogc/v1/collections/provinciegebied/items?f=json&limit=20",
+      "timestamp": "2026-12-31T20:22:30Z"
+    }
+  ],
+  "versions": {
+    "python": "3.11.5",
+    "postgresql": "14.13 (Homebrew)",
+    "pg_zarr": "0.1.0",
+    "postgis": "3.5.3",
+    "xarray": "2025.12.0",
+    "dask": "2025.11.0",
+    "zarr": "2.18.7",
+    "numpy": "1.26.4",
+    "pandas": "2.2.3",
+    "shapely": "2.1.1",
+    "numcodecs": "0.15.1",
+    "urllib3": "2.8.1",
+    "psycopg": "3.3.4"
+  },
+  "platform": "Darwin 25.6.0 arm64",
+  "polygons_sha256": "49d05312fc9cc01fd8f1f97496b2247ab79247eeee6fcc8e665f7017b1eb42d3",
+  "generations": {
+    "2m_temperature/1092348.0.0": "1732182168912747",
+    "time/16": "1724220935554409",
+    "latitude/0": "1695106090869994",
+    "longitude/0": "1695107131734434",
+    ".zmetadata": "1798685306081569"
+  },
+  "reference": [
+    {
+      "id": "Nederland",
+      "kind": "country",
+      "index": 1092348,
+      "observed_at": "2024-08-12T12:00:00+00:00",
+      "count": 86,
+      "valid_count": 86,
+      "sum": 25833.925262451172,
+      "min": 295.12384033203125,
+      "max": 303.9132080078125,
+      "avg": 300.3944797959439
+    },
+    {
+      "id": "Flevoland",
+      "kind": "province",
+      "index": 1092348,
+      "observed_at": "2024-08-12T12:00:00+00:00",
+      "count": 5,
+      "valid_count": 5,
+      "sum": 1498.7109069824219,
+      "min": 297.71923828125,
+      "max": 301.45587158203125,
+      "avg": 299.7421813964844
+    },
+    {
+      "id": "Limburg",
+      "kind": "province",
+      "index": 1092348,
+      "observed_at": "2024-08-12T12:00:00+00:00",
+      "count": 3,
+      "valid_count": 3,
+      "sum": 910.73095703125,
+      "min": 302.9247741699219,
+      "max": 303.9132080078125,
+      "avg": 303.5769856770833
+    },
+    {
+      "id": "Overijssel",
+      "kind": "province",
+      "index": 1092348,
+      "observed_at": "2024-08-12T12:00:00+00:00",
+      "count": 8,
+      "valid_count": 8,
+      "sum": 2408.2657165527344,
+      "min": 299.6188659667969,
+      "max": 301.75408935546875,
+      "avg": 301.0332145690918
+    },
+    {
+      "id": "Utrecht",
+      "kind": "province",
+      "index": 1092348,
+      "observed_at": "2024-08-12T12:00:00+00:00",
+      "count": 5,
+      "valid_count": 5,
+      "sum": 1508.4169921875,
+      "min": 301.3251953125,
+      "max": 302.06884765625,
+      "avg": 301.6833984375
+    },
+    {
+      "id": "Gelderland",
+      "kind": "province",
+      "index": 1092348,
+      "observed_at": "2024-08-12T12:00:00+00:00",
+      "count": 9,
+      "valid_count": 9,
+      "sum": 2717.5279846191406,
+      "min": 301.45404052734375,
+      "max": 302.5216369628906,
+      "avg": 301.94755384657117
+    },
+    {
+      "id": "Noord-Brabant",
+      "kind": "province",
+      "index": 1092348,
+      "observed_at": "2024-08-12T12:00:00+00:00",
+      "count": 11,
+      "valid_count": 11,
+      "sum": 3325.382049560547,
+      "min": 301.50006103515625,
+      "max": 302.8621826171875,
+      "avg": 302.3074590509588
+    },
+    {
+      "id": "Zeeland",
+      "kind": "province",
+      "index": 1092348,
+      "observed_at": "2024-08-12T12:00:00+00:00",
+      "count": 7,
+      "valid_count": 7,
+      "sum": 2117.126983642578,
+      "min": 300.01275634765625,
+      "max": 303.33709716796875,
+      "avg": 302.4467119489397
+    },
+    {
+      "id": "Zuid-Holland",
+      "kind": "province",
+      "index": 1092348,
+      "observed_at": "2024-08-12T12:00:00+00:00",
+      "count": 6,
+      "valid_count": 6,
+      "sum": 1809.5967407226562,
+      "min": 299.8673400878906,
+      "max": 302.7075500488281,
+      "avg": 301.5994567871094
+    },
+    {
+      "id": "Noord-Holland",
+      "kind": "province",
+      "index": 1092348,
+      "observed_at": "2024-08-12T12:00:00+00:00",
+      "count": 8,
+      "valid_count": 8,
+      "sum": 2387.6976013183594,
+      "min": 295.4165344238281,
+      "max": 301.17608642578125,
+      "avg": 298.4622001647949
+    },
+    {
+      "id": "Drenthe",
+      "kind": "province",
+      "index": 1092348,
+      "observed_at": "2024-08-12T12:00:00+00:00",
+      "count": 6,
+      "valid_count": 6,
+      "sum": 1796.5995178222656,
+      "min": 298.5825500488281,
+      "max": 299.9501953125,
+      "avg": 299.4332529703776
+    },
+    {
+      "id": "Groningen",
+      "kind": "province",
+      "index": 1092348,
+      "observed_at": "2024-08-12T12:00:00+00:00",
+      "count": 7,
+      "valid_count": 7,
+      "sum": 2083.3702392578125,
+      "min": 295.2987060546875,
+      "max": 298.650634765625,
+      "avg": 297.6243198939732
+    },
+    {
+      "id": "Frysl\u00e2n",
+      "kind": "province",
+      "index": 1092348,
+      "observed_at": "2024-08-12T12:00:00+00:00",
+      "count": 11,
+      "valid_count": 11,
+      "sum": 3270.4995727539062,
+      "min": 295.12384033203125,
+      "max": 299.3648376464844,
+      "avg": 297.3181429776278
+    }
+  ]
+}
