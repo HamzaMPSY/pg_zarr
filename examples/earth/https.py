@@ -53,14 +53,19 @@ SERIES = """
 """
 
 
-def register(db, name, url, columns, group, **options):
+def register(db, name, url, columns, group, *, max_concurrent_reads, **options):
     """Only pinned HTTPS URLs. There is no local store or fallback."""
     if not url.startswith("https://"):
         raise ValueError("HTTPS store required")
     db.execute(
         sql.SQL(
-            "CREATE SERVER {} FOREIGN DATA WRAPPER zarr_fdw OPTIONS (store_url {})"
-        ).format(sql.Identifier(name), sql.Literal(url))
+            "CREATE SERVER {} FOREIGN DATA WRAPPER zarr_fdw "
+            "OPTIONS (store_url {}, max_concurrent_reads {})"
+        ).format(
+            sql.Identifier(name),
+            sql.Literal(url),
+            sql.Literal(str(max_concurrent_reads)),
+        )
     )
     args = sql.SQL(", ").join(
         sql.SQL("{} {}").format(sql.Identifier(k), sql.Literal(v))
@@ -256,6 +261,7 @@ def run(db, args):
             S1,
             "azimuth_time timestamptz, ground_range float8, value integer",
             GRD,
+            max_concurrent_reads=args.max_concurrent_reads,
             consolidated_v2="true",
             time_from_attrs="true",
             dimension_selectors=json.dumps(indexes),
@@ -279,6 +285,7 @@ def run(db, args):
             S2,
             "y float8, x float8, value integer",
             B04,
+            max_concurrent_reads=args.max_concurrent_reads,
             consolidated_v2="true",
             spatial_srid="32631",
         )
@@ -313,6 +320,7 @@ def run(db, args):
             STORE,
             "time timestamptz, latitude float8, longitude float8, value real",
             "2m_temperature",
+            max_concurrent_reads=args.max_concurrent_reads,
             spatial_srid="4326",
             time_from_attrs="true",
         )
@@ -373,6 +381,14 @@ if __name__ == "__main__":
     parser.add_argument("--fields", type=int, default=1000)
     parser.add_argument("--hours", type=int, default=3)
     parser.add_argument("--repeat", type=int, default=1)
+    parser.add_argument(
+        "--max-concurrent-reads",
+        type=int,
+        choices=range(1, 33),
+        metavar="1..32",
+        default=4,
+        help="Maximum simultaneous object reads per scan (default 4). Use 1 for serial reads.",
+    )
     args = parser.parse_args()
     if not (
         1 <= args.fields <= 1000 and 1 <= args.hours <= 24 and 1 <= args.repeat <= 5
@@ -395,7 +411,12 @@ if __name__ == "__main__":
                 )
             print(
                 json.dumps(
-                    dict(postgresql=pg, postgis=gis, layers=layers),
+                    dict(
+                        postgresql=pg,
+                        postgis=gis,
+                        max_concurrent_reads=args.max_concurrent_reads,
+                        layers=layers,
+                    ),
                     allow_nan=False,
                     indent=2,
                 )

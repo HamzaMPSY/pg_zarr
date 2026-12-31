@@ -31,6 +31,73 @@ psql -X -f examples/earth/remote.sql
 psql -X -v use_s3=true -f examples/earth/remote.sql
 ```
 
+### Compare read limits
+
+Try the same 1,000 fields with one download at a time and then with up to
+four. The second command uses the default limit.
+
+```sh
+uv run --python 3.11 --script examples/earth/https.py --cases fields --max-concurrent-reads 1 --repeat 3 > serial.json
+uv run --python 3.11 --script examples/earth/https.py --cases fields --max-concurrent-reads 4 --repeat 3 > four.json
+```
+
+Check that the field IDs and results match before comparing times.
+The script below prints the median time and the data requests and bytes
+for the first pass.
+
+```sh
+python3 - <<'PYTHON'
+import json
+
+with open("serial.json") as one, open("four.json") as four:
+    reports = [json.load(one), json.load(four)]
+a, b = [report["layers"][0] for report in reports]
+if a["regions"] != b["regions"]:
+    raise SystemExit("The fields or their results differ")
+for report, layer in zip(reports, (a, b)):
+    scan = layer["runs"][0]["scans"][0]
+    print("Read limit", report["max_concurrent_reads"], layer["median_seconds"],
+          "seconds", scan["data_gets"], "data GETs", scan["data_bytes"], "bytes")
+PYTHON
+```
+
+When the fields span several chunks, overlapping downloads can save
+waiting time. The number of chunks and bytes should stay the same.
+A field inside one chunk needs only one data request.
+
+The report records the requested `max_concurrent_reads` value. Choose
+1–32. This setting also affects metadata and coordinate reads. The
+[server byte limit](usage.md#limit-concurrent-reads) can reduce concurrency.
+
+### Sentinel-2 results with concurrent reads
+
+We kept the read limit at four on both release builds and used the
+same fields and larger shapes. The earlier build fetched
+one map chunk at a time for these batches. Both builds returned the same
+1,002 results and transferred the same number of bytes. Run the command
+below once per build and keep each report under a different filename.
+
+```sh
+uv run --python 3.11 --script examples/earth/https.py --cases fields areas --repeat 3 > sentinel.json
+```
+
+| B04 query | Earlier build (`605e2fc`) | Overlapping reads | Data GETs | Data bytes |
+| --- | ---: | ---: | ---: | ---: |
+| 1,000 fields | 25.76 s | 12.12 s | 4 | 20,124,763 |
+| Polygon and multipolygon | 36.12 s | 18.34 s | 7 | 26,035,082 |
+
+The table shows median SQL times for three passes per build on PostgreSQL
+14.13 and PostGIS 3.5.3 on ARM64 macOS. Each row counts only image chunks
+in the last two columns. The field query used seven requests in total.
+The two batches for the larger shapes used 13. We ran the earlier build
+first. Network conditions and provider caches can affect the timings.
+
+Overlapping reads can keep more compressed data in memory. For the
+field query, the highest memory reading for the PostgreSQL backend
+rose from 198 to 210 MiB. We sampled resident memory about every 100 ms during the
+three passes. This includes the whole database process and can miss
+brief peaks.
+
 ### One day for 13 regions
 
 Suppose you need the average temperature each hour for a country and each

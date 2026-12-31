@@ -127,7 +127,9 @@ unsatisfiable conditioned object fails instead of combining two shard
 generations. Responses remain bounded when `Content-Length` is absent, and
 PostgreSQL cancellation is polled while awaiting headers and body chunks.
 
-Chunk execution is bounded by three optional server settings:
+### Limit concurrent reads
+
+Use these optional server settings to control chunk reads and caching.
 
 | Option | Default | Range |
 | --- | ---: | ---: |
@@ -136,13 +138,28 @@ Chunk execution is bounded by three optional server settings:
 | `compressed_cache_bytes` | `67108864` | `0`–1 GiB; `0` disables caching |
 
 Reads are prefetched in deterministic chunk order without background tasks.
-S3 and HTTP(S) use the configured read concurrency; local stores use one
+S3 and HTTP(S) use the configured read concurrency. Local stores use one
 effective read at a time while retaining the same byte and cache limits.
 For a remote store, pg_zarr can check the format markers of one node
 concurrently. For example, it can request both `.zarray` and `zarr.json` while
 still rejecting an array that has both. The same request and byte limits apply
 to these checks and to concurrent reads of direct coordinate chunks. Decoding
 follows coordinate order.
+
+If a batch of polygons crosses several map chunks, pg_zarr can start the
+next downloads while it waits for the first one. This applies to a single
+time slice on an unsharded HTTP(S) or S3 array. Separate fields can skip
+whole chunks between them. Polygons that share a chunk share its download.
+The scan still processes chunks in order. For multiple time slices, the
+scan can fetch several time chunks for the same part of the map.
+
+The smaller of the two limits on reads and bytes determines how many
+downloads can run together. Each download reserves the largest encoded
+size allowed for that chunk. Even a small compressed file can reserve
+more than its actual size. The byte limit covers pending reads. Allow
+extra memory for the decoded chunk, cache and geometry calculations.
+[Compare read limits on live data](earth.md#compare-read-limits).
+
 The compressed cache belongs to one query execution, so bytes never cross
 roles, credentials, server changes, or queries. A rescan within the same query
 can reuse cached chunks.

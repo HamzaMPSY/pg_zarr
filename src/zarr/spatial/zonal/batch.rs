@@ -6,6 +6,7 @@ mod plan;
 
 use pgrx::pg_sys::panic::{ErrorReport, ErrorReportable};
 use pgrx::prelude::*;
+use std::collections::VecDeque;
 
 use crate::zarr::chunk::IndexBounds;
 use crate::zarr::selection::Selection;
@@ -176,9 +177,32 @@ fn reduce_batch(
     }
     let mut block = Vec::new();
     let mut candidates = Vec::new();
-    for (window, members) in schedule.chunks() {
+    // Multi-slice windows already prefetch along the time axis. For one
+    // slice, overlap only the exact horizontal chunks in the sparse schedule.
+    let depth = if slices == 1 && schedule.chunks().nth(1).is_some() {
+        fdw.batch_prefetch_depth()?
+    } else {
+        1
+    };
+    let mut chunks = schedule.chunks();
+    let mut ahead = VecDeque::with_capacity(depth);
+    loop {
         fdw.spatial_check_for_interrupt()?;
-        fdw.restrict_batch_window(&base, axes, swap_if_needed(axes, window))?;
+        if depth > 1 {
+            for (window, members) in chunks.by_ref().take(depth - ahead.len()) {
+                let plan = fdw.prefetch_batch_window(&base, axes, swap_if_needed(axes, window))?;
+                ahead.push_back((window, members, plan));
+            }
+        }
+        let (window, members) = if let Some((window, members, plan)) = ahead.pop_front() {
+            fdw.load_batch_window(plan)?;
+            (window, members)
+        } else if let Some((window, members)) = chunks.next() {
+            fdw.restrict_batch_window(&base, axes, swap_if_needed(axes, window))?;
+            (window, members)
+        } else {
+            break;
+        };
         let cells = checked_window_cell_count(&window)?;
         // Compute each clipped member's exact mask once for all times. Only
         // this horizontal chunk's masks are live, bounded by schedule.prepare.
@@ -205,7 +229,7 @@ fn reduce_batch(
                 // chunk also contains the following time step.
                 let size = MAX_COVERAGE_CANDIDATES.min(cells - start);
                 block.clear();
-                fdw.read_spatial_batch_block(size, expected, |cell, value| {
+                fdw.read_spatial_batch_block(size, expected, depth > 1, |cell, value| {
                     block.push((cell, value.as_ref().map(numeric_cell_to_f64).transpose()?));
                     Ok(())
                 })?;
