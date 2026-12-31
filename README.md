@@ -1,5 +1,8 @@
 # pg_zarr
 
+[![Documentation](https://img.shields.io/badge/docs-GitHub%20Pages-00695c)](https://hamzampsy.github.io/pg_zarr/)
+[![License](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
+
 Read a Zarr array as a PostgreSQL table. Use SQL to select a time and place, or use PostGIS to calculate an average for every field in a parcel table. The data stays in S3, on an HTTPS server or in a local directory.
 
 [Start here](docs/index.md) · [Local installation](docs/install.md) · [Docker and Podman](docs/docker.md) · [SQL reference](docs/usage.md)
@@ -25,11 +28,12 @@ The first build compiles the extension. The demo starts PostgreSQL 15 with PostG
 
 ![Nine selected cell centers with a mean of 122 in the interactive grid](site/preview.png)
 
-Open [site/index.html](site/index.html) from a checkout to draw a parcel on the same grid, change the time and copy the SQL. It runs in your browser without a database.
+[Draw a parcel on the interactive grid](https://hamzampsy.github.io/pg_zarr/explore/), change the time and copy the SQL. It runs in your browser without a database. For offline use, open [site/index.html](site/index.html) from a checkout.
 
 ## Read real data
 
 - [Query an hour of ERA5 weather](docs/first-query.md) from a public store over HTTPS or S3. The example checks a rectangle with 357 grid points.
+- [Calculate 24 hourly averages for the Netherlands and its 12 provinces](docs/earth.md#one-day-for-13-regions) in one SQL call. The HTTPS test used 62 requests for 312 results, down from 480 requests in separate hourly calls.
 - [Calculate parcel averages](docs/parcels.md) and match each result to a field ID. Ten neighboring parcels needed 27 HTTP requests in a batch, down from 262 in separate calls on the [test dataset](docs/performance.md).
 - [Run the Sentinel and ERA5 examples](docs/earth.md) with independent checks for satellite samples, farm fields, countries, administrative regions and custom polygons.
 - [Connect your own array](docs/connect.md) and use `EXPLAIN ANALYZE` to see which chunks PostgreSQL reads.

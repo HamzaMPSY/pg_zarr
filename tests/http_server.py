@@ -30,6 +30,7 @@ MODES = {
     "range_200",
     "redirect_chunk",
     "split_time",
+    "split_time_duplicate",
     "split_time_overflow",
     "split_time_short",
     "stall_chunk",
@@ -277,7 +278,9 @@ class Handler(BaseHTTPRequestHandler):
                 body = body[:8]
             elif object_key == "nested/time/1":
                 body = body[8:]
-                if mode == "split_time_short":
+                if mode == "split_time_duplicate":
+                    body = struct.pack("<d", 0.0)
+                elif mode == "split_time_short":
                     body = body[:-1]
                 elif mode == "split_time_overflow":
                     body = struct.pack("<d", 1e30)

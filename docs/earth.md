@@ -17,7 +17,7 @@ uv run --python 3.11 --script examples/earth/https.py --repeat 3 > remote-result
 uv run --python 3.11 --script examples/earth/https.py --cases fields weather --fields 100 --hours 1
 ```
 
-The defaults cover all four cases, 1,000 fields, three hours and one pass. Choose 1–5 repetitions. The timer includes SQL execution, network reads and fetching and merging results. It excludes starting PostgreSQL, obtaining boundaries, preparing EWKB and independent verification. Provider or operating-system caches can affect repeated timings. The report shows each SQL scan, including the total number of FDW object GETs, the subset for data chunks and the encoded object bytes. These exclude transport overhead. The [reference checks](https://github.com/HamzaMPSY/pg_zarr/blob/main/examples/earth/https_reference.py) fetch additional objects outside the timer.
+By default the script runs `radar`, `fields`, `areas` and `weather` with 1,000 fields, three hours and one pass. Choose 1–5 repetitions. Add [`series`](#one-day-for-13-regions) to compare hourly calls with a single time range. The timer includes SQL execution, network reads and fetching and merging results. It excludes starting PostgreSQL, obtaining boundaries, preparing EWKB and independent verification. Provider or operating-system caches can affect repeated timings. The report shows each SQL scan, including the total number of FDW object GETs, the subset for data chunks and the encoded object bytes. These exclude transport overhead. The [reference checks](https://github.com/HamzaMPSY/pg_zarr/blob/main/examples/earth/https_reference.py) fetch additional objects outside the timer.
 
 - **radar** reads [Sentinel-1 VV GRD](https://stac.browser.user.eopf.eodc.eu/collections/sentinel-1-l1-grd/items/S1C_IW_GRDH_1SDV_20260831T054908_20260831T054933_009235_012594_EF8F) in sensor coordinates. The 2,048 × 2,048 window uses half-open index ranges [8192, 10240) on azimuth time and [12288, 14336) on ground range. The query captures the aggregate and `EXPLAIN ANALYZE` counters in one scan. Geographic polygon statistics require a geocoded radar product.
 - **fields** and **areas** query the [Sentinel-2 L2A red band](https://stac.browser.user.eopf.eodc.eu/collections/sentinel-2-l2a/items/S2C_MSIL2A_20260625T103621_N0512_R008_T31UFU_20260625T140409) at 10 m. The STAC item declares EPSG:32631. The verifier checks both coordinate vectors against that grid. The large polygon and multipart fixture are split at easting 681,920 m, a chunk edge between centers, to respect the ten-million-candidate limit per batch. The output merges counts and sums across the split.
@@ -30,6 +30,71 @@ For a separate rectangular check in a development database, use the [SQL script]
 psql -X -f examples/earth/remote.sql
 psql -X -v use_s3=true -f examples/earth/remote.sql
 ```
+
+### One day for 13 regions
+
+Suppose you need the average temperature each hour for a country and each
+of its provinces. If you run a separate query for every hour, PostgreSQL
+has to find the same grid and check the same boundaries 24 times.
+[A time series batch](usage.md#calculate-a-time-series-for-many-polygons)
+does that work once.
+
+Use a fresh development database with PostGIS and pg_zarr built from this
+checkout. An earlier installation has no SQL upgrade script for the new
+function. The example starts at noon UTC on 12 August 2024 and stops just
+before noon the next day. It uses two rectangles so you can try it without
+downloading a boundary file. The database server needs HTTPS access.
+
+```sql
+BEGIN;
+SET LOCAL TIME ZONE 'UTC';
+CREATE EXTENSION IF NOT EXISTS postgis;
+CREATE EXTENSION IF NOT EXISTS pg_zarr;
+CREATE SERVER daily_weather FOREIGN DATA WRAPPER zarr_fdw
+OPTIONS (store_url 'https://storage.googleapis.com/gcp-public-data-arco-era5/ar/full_37-1h-0p25deg-chunk-1.zarr-v3');
+CREATE FOREIGN TABLE air_day (
+  time timestamptz, latitude float8, longitude float8, value real
+) SERVER daily_weather OPTIONS (
+  array_group '2m_temperature', time_from_attrs 'true', spatial_srid '4326'
+);
+
+SELECT time, region_index, valid_count, round((avg - 273.15)::numeric, 2) AS mean_c
+FROM zarr_zonal_stats_batch_by_time(
+  'air_day',
+  ARRAY[ST_AsEWKB(ST_MakeEnvelope(3, 50, 8, 54, 4326)),
+        ST_AsEWKB(ST_MakeEnvelope(4, 51, 6, 53, 4326))],
+  1092348, 1092372
+)
+ORDER BY time_index, region_index;
+ROLLBACK;
+```
+
+Expect 48 rows. At noon the first rectangle has 357 valid centers and a
+mean of 26.63 °C. Each center has equal weight. The two areas overlap,
+so a center can count in both. Use the [ordered parcel arrays](usage.md#calculate-statistics-for-many-polygons)
+to map each result back to your own region ID.
+
+To repeat the comparison with the Netherlands and all twelve provinces,
+run both methods against the public ERA5 store. Each command checks all
+312 results against a separate decode of the source data.
+
+```sh
+uv run --python 3.11 --script examples/earth/https.py --cases weather --hours 24 > hourly.json
+uv run --python 3.11 --script examples/earth/https.py --cases series --hours 24 > series.json
+```
+
+| Method | SQL time | Metadata GETs | Coordinate GETs | Data GETs | Total GETs | Encoded bytes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 24 hourly calls | 141.18 s | 384 | 72 | 24 | 480 | 56,138,492 |
+| One time range | 27.88 s | 16 | 22 | 24 | 62 | 56,020,058 |
+
+All counts, minima, maxima, sums and means matched exactly. The range
+saved **418 requests**. Both methods downloaded the same 24 global
+temperature chunks. The speed difference came with fewer round trips
+and less repeated work, while the transfer size barely changed.
+These are single runs on ARM64 macOS with PostgreSQL 14.13, PostGIS 3.5.3
+and development builds. Network timing varies. Use `--repeat 3` to measure
+the variation on your own connection.
 
 ### Measured HTTPS queries
 

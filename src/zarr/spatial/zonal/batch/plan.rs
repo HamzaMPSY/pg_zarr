@@ -1,5 +1,5 @@
-//! Sparse chunk schedule for singleton-slice polygon batches. Only the two
-//! horizontal axes vary. Bounds and chunk keys use native (slow, fast) order.
+//! A horizontal chunk schedule shared by every selected time slice.
+//! Bounds and chunk keys use native (slow, fast) order.
 
 use crate::zarr::chunk::IndexBounds;
 use crate::zarr::spatial::grid::checked_window_cell_count;
@@ -14,7 +14,7 @@ pub(super) type Bounds = [IndexBounds; 2];
 pub(super) struct Member {
     pub region: usize,
     chunk: [usize; 2],
-    clip: Bounds,
+    pub(super) clip: Bounds,
 }
 
 #[derive(Default)]
@@ -57,13 +57,24 @@ impl Schedule {
         Ok(())
     }
 
-    pub fn prepare(&mut self) -> ZarrFdwResult<()> {
+    pub fn prepare(&mut self, slices: usize) -> ZarrFdwResult<()> {
+        // Divide first so even a very large slice count cannot overflow.
+        if self.members.len() > MAX_MEMBERSHIPS / slices {
+            return Err(ZarrFdwError::InvalidGeometry(format!(
+                "polygon batch exceeds {MAX_MEMBERSHIPS} region/chunk pairs across time"
+            )));
+        }
         self.members.sort_unstable_by_key(|member| member.chunk);
         // The joined window inside one chunk can bridge gaps. Bound this
         // work separately from actual region/cell pairs, before any data GET.
         let mut scanned = 0;
         for (window, _) in self.chunks() {
             scanned = add_cells(scanned, &window)?;
+        }
+        if scanned.max(self.candidates) > MAX_SPATIAL_CANDIDATE_CELLS / slices {
+            return Err(ZarrFdwError::InvalidGeometry(format!(
+                "polygon batch exceeds the {MAX_SPATIAL_CANDIDATE_CELLS}-cell safety limit across time"
+            )));
         }
         Ok(())
     }
@@ -135,7 +146,7 @@ mod tests {
             .unwrap();
         plan.add(1, [bounds(1, 4), bounds(7, 9)], [4, 8]).unwrap();
         plan.add(2, [bounds(0, 1), bounds(6, 6)], [4, 8]).unwrap();
-        plan.prepare().unwrap();
+        plan.prepare(1).unwrap();
         let chunks: Vec<_> = plan.chunks().collect();
         assert_eq!(
             chunks
@@ -179,9 +190,29 @@ mod tests {
         for i in [0, 4095] {
             plan.add(i, [bounds(i, i); 2], [4096; 2]).unwrap();
         }
-        assert!(plan.prepare().is_err());
+        assert!(plan.prepare(1).is_err());
         let mut plan = Schedule::default();
         plan.add(0, [bounds(0, 2499); 2], [4096; 2]).unwrap();
         assert!(plan.add(1, [bounds(0, 2499); 2], [4096; 2]).is_err());
+    }
+
+    #[test]
+    fn time_expansion_bounds_memberships_merged_windows_and_overlaps() {
+        let mut plan = Schedule::default();
+        plan.add(0, [bounds(0, 1); 2], [1, 1]).unwrap();
+        plan.prepare(MAX_MEMBERSHIPS / 4).unwrap();
+        assert!(plan.prepare(MAX_MEMBERSHIPS / 4 + 1).is_err());
+
+        let mut plan = Schedule::default();
+        for i in [0, 2499] {
+            plan.add(i, [bounds(i, i); 2], [4096; 2]).unwrap();
+        }
+        assert!(plan.prepare(2).is_err());
+
+        let mut plan = Schedule::default();
+        for i in 0..2 {
+            plan.add(i, [bounds(0, 1599); 2], [4096; 2]).unwrap();
+        }
+        assert!(plan.prepare(2).is_err());
     }
 }

@@ -186,15 +186,25 @@ fn visit_foreign_table_cells(
     call_selectors: Option<&str>,
     mut visitor: impl FnMut(SpatialCellRow) -> ZarrFdwResult<()>,
 ) -> ZarrFdwResult<i32> {
-    with_zonal_scan(foreign_table, call_selectors, |fdw, postgis| {
-        visit_prepared_scan(
-            fdw,
-            postgis,
-            region_ewkb,
-            call_selectors.is_some(),
-            &mut visitor,
-        )
-    })
+    with_zonal_scan(
+        foreign_table,
+        call_selectors,
+        ZonalScan::Slice,
+        |fdw, postgis| {
+            visit_prepared_scan(
+                fdw,
+                postgis,
+                region_ewkb,
+                call_selectors.is_some(),
+                &mut visitor,
+            )
+        },
+    )
+}
+
+enum ZonalScan {
+    Slice,
+    TimeRange,
 }
 
 /// Share invoker privilege checks, selector binding and cleanup for all
@@ -202,6 +212,7 @@ fn visit_foreign_table_cells(
 fn with_zonal_scan<T>(
     foreign_table: &str,
     call_selectors: Option<&str>,
+    scan: ZonalScan,
     visit: impl FnOnce(&mut ZarrFdw, &PostgisCatalog) -> ZarrFdwResult<T>,
 ) -> ZarrFdwResult<T> {
     // Fail before any remote metadata request when the optional spatial
@@ -226,7 +237,10 @@ fn with_zonal_scan<T>(
         None => DimensionSelectors::default(),
     };
     let mut fdw = ZarrFdw::new(table.server)?;
-    fdw.set_zonal_selectors(call_selectors)?;
+    match scan {
+        ZonalScan::Slice => fdw.set_zonal_selectors(call_selectors)?,
+        ZonalScan::TimeRange => fdw.set_call_dimension_selectors(call_selectors)?,
+    }
     let begin = <ZarrFdw as ForeignDataWrapper<ZarrFdwError>>::begin_scan(
         &mut fdw,
         &[],
