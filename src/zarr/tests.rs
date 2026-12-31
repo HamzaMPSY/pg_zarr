@@ -1201,6 +1201,167 @@ mod tests {
         assert!(!keys.contains_key("nested/raw/0.0.1"));
     }
 
+    #[pg_test]
+    fn zarr_local_series_matches_each_batch_including_empty_and_missing_cells() {
+        install_postgis_in_test_schema();
+        create_local_e2e_wrapper();
+        create_local_e2e_server("series_store", "e2e.zarr");
+        create_local_time_y_x_table("series_cube", "series_store", "nested/raw", true);
+        Spi::run(
+            "CREATE TEMP TABLE input_regions AS
+             SELECT array_agg(zarr_gis.ST_AsEWKB(geom) ORDER BY id) AS areas FROM (VALUES
+               (1, zarr_gis.ST_MakeEnvelope(110,20,130,40,3857)),
+               (2, zarr_gis.ST_MakeEnvelope(999,999,1000,1000,3857)),
+               (3, zarr_gis.ST_MakeEnvelope(110,20,130,40,3857)),
+               (4, zarr_gis.ST_MakeEnvelope(140,40,150,50,3857)),
+               (5, zarr_gis.ST_GeomFromText(
+                 'POLYGON((100 10,150 10,150 50,100 50,100 10),(115 25,115 35,125 35,125 25,115 25))',3857))
+             ) AS z(id,geom)",
+        )
+        .unwrap();
+        let matches = Spi::get_one::<bool>(
+            r#"WITH actual AS (
+              SELECT s.* FROM input_regions r CROSS JOIN LATERAL
+                zarr_zonal_stats_batch_by_time('series_cube', r.areas, 0, 2) s
+            ), expected AS (
+              SELECT hour AS time_index, b.* FROM input_regions r CROSS JOIN generate_series(0,1) hour
+              CROSS JOIN LATERAL zarr_zonal_stats_batch('series_cube', r.areas,
+                json_build_object('time', json_build_object('index', hour))::text) b
+            )
+            SELECT count(*) = 10 AND count(DISTINCT (a.time_index,a.region_index)) = 10
+              AND bool_and(a.time = timestamptz '1970-01-01 00:00:00+00'
+                                       + interval '3.6 seconds' * a.time_index
+                AND ROW(a.count,a.valid_count,a.min,a.max,a.sum,a.avg,a.srid)
+                IS NOT DISTINCT FROM ROW(b.count,b.valid_count,b.min,b.max,b.sum,b.avg,b.srid))
+              AND count(*) FILTER (WHERE a.region_index = 2 AND a.count = 0 AND a.avg IS NULL) = 2
+              AND count(*) FILTER (WHERE a.region_index = 4 AND a.count = 4 AND a.valid_count = 0
+                                   AND a.avg IS NULL) = 2
+            FROM actual a FULL JOIN expected b USING (time_index,region_index)"#,
+        )
+        .unwrap();
+        assert_eq!(matches, Some(true));
+        assert_eq!(
+            Spi::get_one::<bool>(
+                "SELECT count(*) = 5 AND min(s.time_index) = 1 FROM input_regions r
+                 CROSS JOIN LATERAL zarr_zonal_stats_batch_by_time('series_cube', r.areas, 1, 2) s"
+            )
+            .unwrap(),
+            Some(true)
+        );
+    }
+
+    #[pg_test]
+    fn zarr_local_series_bounds_and_dimension_ownership() {
+        install_postgis_in_test_schema();
+        create_local_e2e_wrapper();
+        create_local_e2e_server("series_store", "e2e.zarr");
+        create_local_time_y_x_table("series_cube", "series_store", "nested/raw", false);
+        let query = "SELECT * FROM zarr_zonal_stats_batch_by_time('series_cube',
+            ARRAY[zarr_gis.ST_AsEWKB(zarr_gis.ST_MakeEnvelope(110,20,130,40,3857))],";
+        for bounds in ["-1,1", "1,1", "1,0", "0,3"] {
+            let message = capture_query_error(&format!("{query}{bounds})"));
+            assert!(message.contains("time index range"), "{bounds}: {message}");
+        }
+        for axis in ["x", "y", "time"] {
+            let error =
+                capture_query_error(&format!(r#"{query}0,2,'{{"{axis}":{{"index":0}}}}')"#));
+            assert!(error.contains("owns dimension"), "{error}");
+        }
+        assert_eq!(
+            Spi::get_one::<i64>(
+                "SELECT count(*) FROM zarr_zonal_stats_batch_by_time(
+                'series_cube', ARRAY[]::bytea[], 0, 2)"
+            )
+            .unwrap(),
+            Some(0)
+        );
+        Spi::run(
+            r#"ALTER FOREIGN TABLE series_cube OPTIONS
+            (ADD dimension_selectors '{"time":{"index":1}}')"#,
+        )
+        .unwrap();
+        let error = capture_query_error(&format!("{query}0,2)"));
+        assert!(error.contains("owns dimension"), "{error}");
+    }
+
+    #[pg_test]
+    fn zarr_http_series_checks_access_and_reads_each_chunk_once_without_cache() {
+        install_postgis_in_test_schema();
+        create_http_e2e_wrapper();
+        create_http_e2e_server("series_store", "series_no_cache", "split_time", "e2e.zarr");
+        create_http_time_y_x_table("series_cube", "series_store", "nested/raw", false);
+        Spi::run(
+            "ALTER SERVER series_store OPTIONS (ADD compressed_cache_bytes '0');
+             CREATE ROLE series_reader;
+             GRANT USAGE ON SCHEMA zarr_gis TO series_reader",
+        )
+        .unwrap();
+        let query = "SELECT array_agg(s.avg ORDER BY s.time_index, s.region_index)
+            FROM zarr_zonal_stats_batch_by_time('series_cube',
+                ARRAY[zarr_gis.ST_AsEWKB(zarr_gis.ST_MakeEnvelope(110,20,130,40,3857)),
+                      zarr_gis.ST_AsEWKB(zarr_gis.ST_MakeEnvelope(110,20,130,40,3857))], 0, 2) s";
+        let denied = capture_query_error_as_role("series_reader", query);
+        assert!(denied.contains("not accessible"), "{denied}");
+        assert_eq!(http_case_stats("series_no_cache")["object_gets"], 0);
+        Spi::run(
+            "GRANT USAGE ON FOREIGN SERVER series_store TO series_reader;
+             GRANT SELECT ON series_cube TO series_reader; SET ROLE series_reader",
+        )
+        .unwrap();
+        let values = Spi::get_one::<Vec<f64>>(query).unwrap();
+        Spi::run("RESET ROLE").unwrap();
+        assert_eq!(values, Some(vec![22.0, 22.0, 122.0, 122.0]));
+        let stats = http_case_stats("series_no_cache");
+        let paths = stats["paths"].as_object().unwrap();
+        assert!(paths.values().all(|n| n == 1), "{stats}");
+        for key in [
+            "nested/time/0",
+            "nested/time/1",
+            "nested/raw/0.0.0",
+            "nested/raw/0.1.0",
+        ] {
+            assert_eq!(paths[key], 1, "{stats}");
+        }
+    }
+
+    #[pg_test]
+    fn zarr_http_series_keeps_duplicate_times_and_rejects_corrupt_coordinates() {
+        install_postgis_in_test_schema();
+        create_http_e2e_wrapper();
+        for mode in [
+            "split_time_duplicate",
+            "split_time_short",
+            "split_time_overflow",
+        ] {
+            let server = format!("{mode}_store");
+            create_http_e2e_server(&server, &format!("series_{mode}"), mode, "e2e.zarr");
+            create_http_time_y_x_table(mode, &server, "nested/raw", false);
+            let query = format!(
+                "SELECT * FROM zarr_zonal_stats_batch_by_time('{mode}',
+                ARRAY[zarr_gis.ST_AsEWKB(zarr_gis.ST_MakeEnvelope(110,20,130,40,3857))], 0, 2)"
+            );
+            if mode == "split_time_duplicate" {
+                assert_eq!(
+                    Spi::get_one::<bool>(&format!(
+                        "SELECT count(*)=2 AND count(DISTINCT s.time)=1 AND
+                        array_agg(s.avg ORDER BY s.time_index)=ARRAY[22,122]::float8[]
+                     FROM ({query}) s"
+                    ))
+                    .unwrap(),
+                    Some(true)
+                );
+            } else {
+                let error = capture_query_error(&query);
+                let expected = if mode == "split_time_short" {
+                    "expected exactly 8"
+                } else {
+                    "time conversion produced"
+                };
+                assert!(error.contains(expected), "{error}");
+            }
+        }
+    }
+
     fn split_time_zonal_query(
         case: &str,
         mode: &str,

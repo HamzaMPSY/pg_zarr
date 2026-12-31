@@ -447,26 +447,26 @@ fn visit_prepared_scan(
 
 /// A single mask indexed by semantic Y row then X column, independent of
 /// the native order of the time and spatial axes or chunk traversal.
-struct CoverageMask {
+pub(super) struct CoverageMask {
     bounds: [IndexBounds; 2],
     cells: Vec<bool>,
 }
 
 impl CoverageMask {
-    fn contains(&self, x: usize, y: usize) -> ZarrFdwResult<bool> {
+    pub(super) fn contains(&self, x: usize, y: usize) -> ZarrFdwResult<bool> {
         let [xb, yb] = self.bounds;
         if !(xb.start..=xb.end).contains(&x) || !(yb.start..=yb.end).contains(&y) {
             return Err(ZarrFdwError::InvalidMetadata(
                 "emitted spatial index outside the horizontal mask".to_string(),
             ));
         }
-        // Both extents and their product were checked by spatial_time_selection.
+        // The caller checked both extents and their product before masking.
         let offset = (y - yb.start) * (xb.end - xb.start + 1) + (x - xb.start);
         Ok(self.cells[offset])
     }
 }
 
-fn horizontal_coverage(
+pub(super) fn horizontal_coverage(
     fdw: &mut ZarrFdw,
     postgis: &PostgisCatalog,
     region_ewkb: &[u8],

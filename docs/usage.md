@@ -772,6 +772,51 @@ reads at the FDW level and exclude transport headers and client verification.
 The HTTP backend reports `http` for both HTTPS and explicitly enabled HTTP.
 See the [direct HTTPS benchmark](earth.md#direct-https-benchmark).
 
+### Calculate a time series for many polygons
+
+Use `zarr_zonal_stats_batch_by_time` when you know the positions of the
+hours or dates you want in the array. One call reads the coordinates once
+and reuses the same set of covered cell centers at every step.
+
+```sql
+SELECT time_index, time, region_index, valid_count, avg
+FROM zarr_zonal_stats_batch_by_time(
+  'air_day',
+  ARRAY[ST_AsEWKB(ST_MakeEnvelope(3, 50, 8, 54, 4326)),
+        ST_AsEWKB(ST_MakeEnvelope(4, 51, 6, 53, 4326))],
+  1092348, 1092372
+)
+ORDER BY time_index, region_index;
+```
+
+See [the complete ERA5 example](earth.md#one-day-for-13-regions) to create
+`air_day`. The arguments are `foreign_table text`, `regions_ewkb bytea[]`,
+`start_index bigint`, `stop_index bigint` and optional
+`dimension_selectors text DEFAULT '{}'`.
+
+- Start at zero for the first stored time. Include `start_index` and stop
+  **before** `stop_index`. A range must contain at least one step and fit
+  inside the time axis. The example above returns 24 × 2 rows.
+- The result starts with `region_index bigint` (one-based polygon position),
+  `time_index bigint` (zero-based array position) and `time timestamptz`.
+  The remaining columns are `count`, `valid_count`, `min`, `max`, `sum`,
+  `avg` and `srid`. Repeated timestamps have separate indexes. Use both
+  indexes as the key. A polygon covering no centers gets a row with zero
+  counts and NULL aggregates at each step.
+- Map a single time dimension and both horizontal dimensions. Leave these
+  three dimensions out of table and call selectors. Select one position
+  on each remaining non-singleton dimension, such as pressure level.
+- The polygon and byte limits above still apply. Multiply region/chunk
+  pairs, candidate cells and merged scan cells by the number of steps
+  before applying their respective limits. Each call allows at most
+  1,000,000 steps and 1,000,000 output rows. Split longer runs into
+  adjacent ranges and use the previous stop as the next start.
+
+The function reads the full time coordinate vector once, even for a short
+range. For a single hour, [the single-step batch](#calculate-statistics-for-many-polygons)
+can read just one time coordinate chunk. To select by timestamp instead
+of position for a single region, use the functions below.
+
 ### Add a time range to polygon queries
 
 For an array with one discovered time dimension, use

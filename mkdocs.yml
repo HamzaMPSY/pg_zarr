@@ -1,10 +1,14 @@
 site_name: pg_zarr
 site_description: Query Zarr arrays from PostgreSQL and calculate spatial statistics with PostGIS.
 site_url: !ENV READTHEDOCS_CANONICAL_URL
-# The checked-in site/ directory is the separate interactive grid.
+# Keep generated docs separate from the checked-in grid in site/.
 site_dir: .dev/docs/site
 strict: true
+hooks:
+  - docs/explorer_hook.py
 exclude_docs: |
+  explorer_hook.py
+  __pycache__/
   requirements.txt
   roadmap.md
 theme:

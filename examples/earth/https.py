@@ -46,6 +46,11 @@ BATCH = """
     FROM zarr_zonal_stats_batch(%s, %s::bytea[], %s)
     ORDER BY region_index
 """
+SERIES = """
+    SELECT time_index, time, region_index, count, valid_count, min, max, sum, avg, srid
+    FROM zarr_zonal_stats_batch_by_time(%s, %s::bytea[], %s, %s)
+    ORDER BY time_index, region_index
+"""
 
 
 def register(db, name, url, columns, group, **options):
@@ -151,6 +156,58 @@ def polygons(db, table, zones, batches, selector, notices):
     return rows, notices.copy()
 
 
+def weather_series(db, zones, batch, hours, notices):
+    """Read every region and hour in one PostgreSQL call, including empty regions."""
+    notices.clear()
+    values = db.execute(
+        SERIES, ("air", [raw for _, raw in batch], START, START + hours)
+    ).fetchall()
+    if len(notices) != 1 or len(values) != hours * len(zones):
+        raise RuntimeError("Expected one I/O report and one row per region and hour")
+    rows = []
+    for pos, row in enumerate(values):
+        hour, region = divmod(pos, len(zones))
+        index, stamp, number, count, valid, low, high, total, avg, srid = row
+        if (index, number, srid) != (
+            START + hour,
+            region + 1,
+            4326,
+        ) or stamp != EPOCH + timedelta(hours=index):
+            raise AssertionError("Unexpected ERA5 index, time, region order or SRID")
+        zone = zones[region]
+        rows.append(
+            dict(
+                id=zone.id,
+                kind=zone.kind,
+                index=index,
+                observed_at=stamp.isoformat(),
+                count=count,
+                valid_count=valid,
+                min=low,
+                max=high,
+                sum=total,
+                avg=avg,
+            )
+        )
+    return rows, notices.copy()
+
+
+def verify_weather(index, zones, rows):
+    # The Netherlands lies wholly east of Greenwich on this [0,360) axis.
+    stamp = (EPOCH + timedelta(hours=index)).isoformat()
+    reference = Grid(
+        "t2m",
+        original_hour(index),
+        Affine(0.25, 0, -0.125, 0, -0.25, 90.125),
+        4326,
+        "K",
+        stamp,
+        {},
+    )
+    verify_results(reference, zones, rows)
+    return stamp
+
+
 def measure(db, repeat, query):
     runs = []
     first = None
@@ -249,7 +306,7 @@ def run(db, args):
                 **result,
             )
 
-    if "weather" in args.cases:
+    if "weather" in args.cases or "series" in args.cases:
         register(
             db,
             "air",
@@ -261,6 +318,32 @@ def run(db, args):
         )
         zones, sources = load("netherlands", 1, None)
         batches = regions(db, zones, 4326, False)
+        if "series" in args.cases:
+            (batch,) = batches
+            result = measure(
+                db,
+                args.repeat,
+                lambda: weather_series(db, zones, batch, args.hours, notices),
+            )
+            for hour in range(args.hours):
+                start = hour * len(zones)
+                verify_weather(
+                    START + hour, zones, result["regions"][start : start + len(zones)]
+                )
+            yield dict(
+                case="series",
+                store=STORE,
+                array="2m_temperature",
+                units="K",
+                epsg=4326,
+                start_index=START,
+                hours=args.hours,
+                boundaries=sources,
+                reference=dict(verified=True, chunks=args.hours, regions=len(zones)),
+                **result,
+            )
+        if "weather" not in args.cases:
+            return
         for index in range(START, START + args.hours):
             selector = {"time": {"index": index}}
             result = measure(
@@ -268,18 +351,7 @@ def run(db, args):
                 args.repeat,
                 lambda: polygons(db, "air", zones, batches, selector, notices),
             )
-            stamp = (EPOCH + timedelta(hours=index)).isoformat()
-            # The Netherlands lies wholly east of Greenwich on this [0,360) axis.
-            reference = Grid(
-                "t2m",
-                original_hour(index),
-                Affine(0.25, 0, -0.125, 0, -0.25, 90.125),
-                4326,
-                "K",
-                stamp,
-                {},
-            )
-            verify_results(reference, zones, result["regions"])
+            stamp = verify_weather(index, zones, result["regions"])
             yield dict(
                 case="weather",
                 store=STORE,
@@ -297,7 +369,7 @@ def run(db, args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     cases = ["radar", "fields", "areas", "weather"]
-    parser.add_argument("--cases", nargs="+", choices=cases, default=cases)
+    parser.add_argument("--cases", nargs="+", choices=[*cases, "series"], default=cases)
     parser.add_argument("--fields", type=int, default=1000)
     parser.add_argument("--hours", type=int, default=3)
     parser.add_argument("--repeat", type=int, default=1)

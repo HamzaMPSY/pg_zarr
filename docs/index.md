@@ -8,6 +8,7 @@ pg_zarr lets you query the original array from SQL. You can join the results to 
 
 | What you want to do | Start here |
 | --- | --- |
+| Explore a parcel average without installing PostgreSQL | [Draw a parcel on the interactive grid](https://hamzampsy.github.io/pg_zarr/explore/) |
 | Try a small, self-checking example | [Run the Docker or Podman demo](docker.md) |
 | Keep a database for your own queries | [Start a container with a data volume](docker.md#keep-a-database) |
 | Add the extension to PostgreSQL on your machine | [Install from source](install.md) |

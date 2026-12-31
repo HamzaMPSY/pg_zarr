@@ -1596,13 +1596,13 @@ impl ZarrFdw {
         self.restrict_to_axis_bounds(axis_bounds)
     }
 
-    /// Consume a bounded part of a prepared batch window in native C order.
-    /// apply_spatial_dimension_selectors has fixed each auxiliary axis to one
-    /// index and rejected selectors on X/Y. Every run on the faster horizontal
-    /// axis therefore has a single selector result.
+    /// Consume a bounded part of one horizontal slice in native X/Y order.
+    /// Each window spans one horizontal chunk. When time varies, finish the
+    /// current slice before advancing time within the same decoded chunk.
     pub(super) fn read_spatial_batch_block(
         &mut self,
         limit: usize,
+        time: Option<(usize, usize)>,
         mut visit: impl FnMut(HorizontalCell, Option<Cell>) -> ZarrFdwResult<()>,
     ) -> ZarrFdwResult<()> {
         let dtype = self.dtype.expect("dtype set in begin_scan");
@@ -1611,6 +1611,13 @@ impl ZarrFdw {
             self.process_pending_interrupt()?;
             let started = Instant::now();
             let (axes, xs, ys) = self.spatial_horizontal_coordinates()?;
+            if let Some((axis, expected)) = time
+                && self.global_index_at_cursor(axis)? != expected
+            {
+                return Err(ZarrFdwError::InvalidMetadata(
+                    "batch cursor outside the requested time slice".to_string(),
+                ));
+            }
             if remaining == limit {
                 // Preserve projection errors (e.g. out-of-range timestamps)
                 // for the fixed coordinates without rebuilding each FDW row.
@@ -1656,7 +1663,9 @@ impl ZarrFdw {
             self.metrics.record_decoding_time(started.elapsed());
             self.metrics.record_cells(n, None);
             self.sub_idx[fast] += n - 1;
-            self.advance_cursor();
+            // All other axes were fixed by apply_spatial_dimension_selectors.
+            let horizontal = [fast, axes.x.min(axes.y)];
+            self.advance_axes(horizontal.into_iter().chain(time.map(|(axis, _)| axis)));
             remaining -= n;
         }
         Ok(())
@@ -1868,7 +1877,11 @@ impl ZarrFdw {
 
     fn advance_cursor(&mut self) {
         // Advance in C order (last axis varies fastest).
-        for axis in (0..self.rank).rev() {
+        self.advance_axes((0..self.rank).rev());
+    }
+
+    fn advance_axes(&mut self, axes: impl Iterator<Item = usize>) {
+        for axis in axes {
             if self.sub_idx[axis] < self.sub_hi[axis] {
                 self.sub_idx[axis] += 1;
                 return;
