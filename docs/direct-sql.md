@@ -79,9 +79,10 @@ five immediate repeats per setup.
 | xarray with Dask | 1.300 s | 0.931 s | 5 / 4 |
 | Zarr-Python | 1.287 s | 0.891 s | 5 / 4 |
 
-The biggest difference for SQL came from replacing 16 metadata requests
-with one request for a manifest. That saved 15 requests,
-although the manifest added 130,712 bytes. Each query still fetched three
+The largest difference was between default SQL and consolidated SQL.
+The latter can negotiate HTTP/2 and read coordinates concurrently. It
+replaced 16 metadata requests with one request for a manifest, which
+added 130,712 bytes. Each query still fetched three
 coordinate objects and the same **2,329,659 bytes** of compressed temperature
 data. This store puts the entire global grid for one hour in one chunk.
 Even the two small rectangles require that chunk.

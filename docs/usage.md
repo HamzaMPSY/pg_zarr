@@ -152,9 +152,10 @@ mode. A failed scan discards the client. A different database connection
 starts with its own client.
 
 The next polygon call checks the age of the client. After 15 seconds idle
-or 60 seconds since creation it starts fresh. While the backend sits idle,
-up to four sockets can remain open until the next call or session exit.
-The remote server can close a connection sooner. Measure both the first
+or 60 seconds since creation it starts fresh. The pool keeps at most
+four idle connections for reuse. This limit does not include active
+requests. Idle sockets can stay open until the next polygon call or
+session exit. The remote server can close a connection sooner. Measure both the first
 and the repeat query on your own network using the
 [ERA5 comparison](direct-sql.md).
 

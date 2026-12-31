@@ -37,15 +37,28 @@ def measurements(run):
             raise ValueError(f"Unexpected, duplicate or unverified measurement {key}")
         pending.remove(key)
         row = {k: trial[k] for k in ("round", "engine", "state", "seconds")}
-        for k in (
+        counters = (
             "gets",
             "metadata_gets",
             "coordinate_gets",
             "data_gets",
             "encoded_bytes",
             "data_bytes",
+        )
+        row.update((k, trial["io"][k]) for k in counters)
+        # The Python readers keep the manifest open for their repeat.
+        metadata = 16 if trial["engine"] == "pg_default" else 1
+        if trial["engine"] in ("xarray", "zarr") and trial["state"] == "repeat":
+            metadata = 0
+        if (
+            any(type(row[k]) is not int for k in counters)
+            or row["metadata_gets"] != metadata
+            or row["coordinate_gets"] != 3
+            or row["data_gets"] != 1
+            or row["gets"] != metadata + 4
+            or not 0 < row["data_bytes"] < row["encoded_bytes"]
         ):
-            row[k] = trial["io"][k]
+            raise ValueError(f"Unexpected ERA5 counters for {key}")
         rows.append(row)
     if pending:
         raise ValueError(f"Missing {len(pending)} measurements")
