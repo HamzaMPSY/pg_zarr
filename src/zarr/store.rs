@@ -5,6 +5,7 @@
 
 mod http;
 mod local;
+mod session;
 
 use ::http::Uri;
 use aws_config::BehaviorVersion;
@@ -427,6 +428,7 @@ const S3_ONLY_OPTIONS: &[&str] = &[
 ];
 
 const HTTP_INSECURE_OPTION: &str = "allow_insecure_http";
+pub(super) const HTTPS_REUSE_OPTION: &str = "reuse_https_connections";
 
 /// Validate the configured storage scheme and its backend-specific options.
 ///
@@ -437,6 +439,18 @@ pub(crate) fn validate_store_options(
     options: &HashMap<String, String>,
 ) -> ZarrFdwResult<StorageBackendKind> {
     let store_url = require_option("store_url", options)?;
+    if options.contains_key(HTTPS_REUSE_OPTION) {
+        boolean_option(options, HTTPS_REUSE_OPTION)?;
+        if !store_url
+            .split_once(':')
+            .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("https"))
+        {
+            return Err(ZarrFdwError::InvalidOptionValue {
+                option: HTTPS_REUSE_OPTION.to_string(),
+                message: "is only valid for https:// stores".to_string(),
+            });
+        }
+    }
     if store_url.starts_with("s3://") {
         if options.contains_key(HTTP_INSECURE_OPTION) {
             return Err(ZarrFdwError::InvalidOptionValue {
@@ -504,11 +518,14 @@ pub(crate) fn validate_store_definition_privilege(kind: StorageBackendKind) -> Z
 
 /// Check ownership again at use time because ALTER SERVER OWNER can bypass
 /// option validation. S3 stores may use the backend's AWS credential chain.
-fn validate_server_owner(kind: StorageBackendKind, server_oid: pg_sys::Oid) -> ZarrFdwResult<()> {
+fn validate_server_owner(
+    kind: StorageBackendKind,
+    server_oid: pg_sys::Oid,
+) -> ZarrFdwResult<pg_sys::Oid> {
     if server_oid != pg_sys::Oid::INVALID {
         let server = unsafe { pg_sys::GetForeignServer(server_oid) };
         if !server.is_null() && unsafe { pg_sys::superuser_arg((*server).owner) } {
-            return Ok(());
+            return Ok(unsafe { (*server).owner });
         }
     }
     Err(match kind {
@@ -552,10 +569,11 @@ impl StorageBackend for S3Backend {
     }
 }
 
-/// Query-local storage coordinator.
+/// Storage transport. All scan state and object caches belong to the FDW.
 pub(crate) struct ZarrStore {
     pub rt: Runtime,
     backend: Box<dyn StorageBackend>,
+    reuse: Option<session::Reuse>,
 }
 
 impl ZarrStore {
@@ -650,7 +668,11 @@ impl ZarrStore {
             }
         };
 
-        Ok(Self { rt, backend })
+        Ok(Self {
+            rt,
+            backend,
+            reuse: None,
+        })
     }
 
     pub(crate) fn backend_kind(&self) -> StorageBackendKind {
@@ -1443,6 +1465,30 @@ mod tests {
         .to_string();
         assert!(!error.contains("user"));
         assert!(!error.contains("secret"));
+    }
+
+    #[test]
+    fn connection_reuse_is_a_strict_https_option() {
+        let mut opts = options(&[("store_url", "https://example.test/root")]);
+        assert!(!boolean_option(&opts, HTTPS_REUSE_OPTION).unwrap());
+        for value in ["true", "false", "yes"] {
+            opts.insert(HTTPS_REUSE_OPTION.into(), value.into());
+            assert_eq!(validate_store_options(&opts).is_ok(), value != "yes");
+        }
+        opts.insert(HTTPS_REUSE_OPTION.into(), "true".into());
+        for url in [
+            "s3://bucket/root",
+            "file:///tmp/zarr",
+            "http://example.test/root",
+        ] {
+            opts.insert("store_url".into(), url.into());
+            assert!(
+                validate_store_options(&opts)
+                    .unwrap_err()
+                    .to_string()
+                    .contains(HTTPS_REUSE_OPTION)
+            );
+        }
     }
 
     #[test]

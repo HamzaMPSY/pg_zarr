@@ -2261,6 +2261,37 @@ mod tests {
     }
 
     #[pg_test]
+    fn zarr_connection_reuse_requires_https_and_a_boolean() {
+        create_http_e2e_wrapper();
+        for options in [
+            "store_url 'http://127.0.0.1/root.zarr', allow_insecure_http 'true'",
+            "store_url 's3://example-bucket/root.zarr', anonymous 'true'",
+            "store_url 'file:///tmp/root.zarr'",
+        ] {
+            let message = capture_query_error(&format!(
+                "CREATE SERVER bad_reuse FOREIGN DATA WRAPPER zarr_http_e2e_wrapper
+                 OPTIONS ({options}, reuse_https_connections 'true')"
+            ));
+            assert!(message.contains("reuse_https_connections"), "{message}");
+        }
+        Spi::run(
+            "CREATE SERVER https_reuse FOREIGN DATA WRAPPER zarr_http_e2e_wrapper
+             OPTIONS (store_url 'https://datasets.example.test/root.zarr',
+                      reuse_https_connections 'true')",
+        )
+        .unwrap();
+        for change in [
+            "SET reuse_https_connections 'sometimes'",
+            "SET store_url 'http://127.0.0.1/root.zarr', ADD allow_insecure_http 'true'",
+        ] {
+            let message =
+                capture_query_error(&format!("ALTER SERVER https_reuse OPTIONS ({change})"));
+            assert!(message.contains("reuse_https_connections"), "{message}");
+        }
+        Spi::run("ALTER SERVER https_reuse OPTIONS (SET reuse_https_connections 'false')").unwrap();
+    }
+
+    #[pg_test]
     fn zarr_http_v2_sparse_cf_aggregate_and_anonymous_transport_e2e() {
         create_http_e2e_wrapper();
         create_http_e2e_server(

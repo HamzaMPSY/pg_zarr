@@ -8,6 +8,7 @@ use supabase_wrappers::prelude::{ForeignDataWrapper, Row};
 
 use super::super::aggregate::{checked_float_add_f64, compare_f64};
 use super::super::selectors::{DimensionSelectors, OPT_DIMENSION_SELECTORS};
+use super::super::store::ZarrStore;
 use super::super::zarr_fdw::{ZarrFdw, ZonalScan};
 use super::super::{ZarrFdwError, ZarrFdwResult};
 use super::catalog::{load_zarr_foreign_table, load_zarr_foreign_table_with_selectors};
@@ -210,6 +211,7 @@ fn with_zonal_scan<T>(
     scan: ZonalScan,
     visit: impl FnOnce(&mut ZarrFdw, &PostgisCatalog) -> ZarrFdwResult<T>,
 ) -> ZarrFdwResult<T> {
+    let idle = ZarrStore::take_idle();
     // Fail before any remote metadata request when the optional spatial
     // dependency is absent or incomplete.
     let postgis = PostgisCatalog::require()?;
@@ -231,7 +233,7 @@ fn with_zonal_scan<T>(
         }
         None => DimensionSelectors::default(),
     };
-    let mut fdw = ZarrFdw::new(table.server)?;
+    let mut fdw = ZarrFdw::new_zonal(table.server, &table.options, idle)?;
     fdw.set_zonal_selectors(call_selectors, scan)?;
     let begin = <ZarrFdw as ForeignDataWrapper<ZarrFdwError>>::begin_scan(
         &mut fdw,
@@ -249,7 +251,10 @@ fn with_zonal_scan<T>(
     let result = visit(&mut fdw, &postgis);
     let cleanup = <ZarrFdw as ForeignDataWrapper<ZarrFdwError>>::end_scan(&mut fdw);
     match (result, cleanup) {
-        (Ok(value), Ok(())) => Ok(value),
+        (Ok(value), Ok(())) => {
+            fdw.finish_zonal();
+            Ok(value)
+        }
         (Err(error), _) => Err(error),
         (Ok(_), Err(error)) => Err(error),
     }

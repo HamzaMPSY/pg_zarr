@@ -76,8 +76,8 @@ use super::spatial::grid::{
     exact_center_index, inclusive_center_bounds, nearest_center_index,
 };
 use super::store::{
-    MAX_METADATA_OBJECT_BYTES, RangedObject, ReadIdentity, ReadRange, ZarrStore, join_key,
-    validate_store_definition_privilege, validate_store_options,
+    HTTPS_REUSE_OPTION, MAX_METADATA_OBJECT_BYTES, RangedObject, ReadIdentity, ReadRange,
+    ZarrStore, join_key, validate_store_definition_privilege, validate_store_options,
 };
 use super::{ZarrFdwError, ZarrFdwResult};
 
@@ -3918,11 +3918,24 @@ fn option_value(options: &[Option<String>], name: &str) -> Option<String> {
         .find_map(|kv| kv.strip_prefix(&prefix).map(|v| v.to_string()))
 }
 
-impl ForeignDataWrapper<ZarrFdwError> for ZarrFdw {
-    fn new(server: ForeignServer) -> ZarrFdwResult<Self> {
-        let (configured_max_concurrent_reads, max_inflight_bytes, compressed_cache_bytes) =
-            scalable_execution_options(&server.options)?;
-        let store = ZarrStore::new(&server)?;
+impl ZarrFdw {
+    pub(super) fn new_zonal(
+        server: ForeignServer,
+        options: &HashMap<String, String>,
+        idle: Option<ZarrStore>,
+    ) -> ZarrFdwResult<Self> {
+        let limits = scalable_execution_options(&server.options)?;
+        let consolidated = boolean_table_option(options, OPT_CONSOLIDATED_V2)?;
+        let store = ZarrStore::new_zonal(&server, consolidated, limits, idle)?;
+        Self::from_store(store, limits)
+    }
+
+    pub(super) fn finish_zonal(self) {
+        self.store.return_idle();
+    }
+
+    fn from_store(store: ZarrStore, limits: (usize, usize, usize)) -> ZarrFdwResult<Self> {
+        let (configured_max_concurrent_reads, max_inflight_bytes, compressed_cache_bytes) = limits;
         let max_concurrent_reads =
             store.effective_max_concurrent_reads(configured_max_concurrent_reads);
         let prefetch = OrderedPrefetch::new(
@@ -3992,6 +4005,13 @@ impl ForeignDataWrapper<ZarrFdwError> for ZarrFdw {
             aggregate_emitted: false,
             time_spec: TimeSpec::default(),
         })
+    }
+}
+
+impl ForeignDataWrapper<ZarrFdwError> for ZarrFdw {
+    fn new(server: ForeignServer) -> ZarrFdwResult<Self> {
+        let limits = scalable_execution_options(&server.options)?;
+        Self::from_store(ZarrStore::new(&server)?, limits)
     }
 
     fn supported_aggregates(&self) -> Vec<AggregateKind> {
@@ -4622,6 +4642,12 @@ impl ForeignDataWrapper<ZarrFdwError> for ZarrFdw {
                     scalable_execution_options(&server_options)?;
                 }
                 FOREIGN_TABLE_RELATION_ID => {
+                    if option_value(&options, HTTPS_REUSE_OPTION).is_some() {
+                        return Err(ZarrFdwError::InvalidOptionValue {
+                            option: HTTPS_REUSE_OPTION.to_string(),
+                            message: "is only valid on a foreign server".to_string(),
+                        });
+                    }
                     let table_options = options
                         .iter()
                         .flatten()
