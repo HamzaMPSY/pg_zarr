@@ -45,12 +45,20 @@ MODES = {
     "split_time_overflow",
     "split_time_short",
     "split_time_stall",
+    "split_time_values",
+    "split_time_values_bad",
+    "split_time_values_big",
+    "split_time_values_fill",
+    "split_time_values_pair",
+    "split_time_values_stall",
     "stall_chunk",
 }
 PAIRED_KEYS = {
     "prefetch_spatial": ("nested/raw/0.0.0", "nested/raw/0.1.0"),
     "prefetch_time": ("nested/raw/0.0.0", "nested/raw/1.0.0"),
     "coord_overlap": ("nested/time/.zarray", "nested/y/.zarray"),
+    "split_time_values_pair": ("nested/time/1", "nested/y/0"),
+    "split_time_values_bad": ("nested/time/1", "nested/y/0"),
 }
 CASE_PATTERN = re.compile(r"^[A-Za-z0-9_-]+$")
 FORBIDDEN_HEADERS = ("Authorization", "Proxy-Authorization", "Cookie", "Referer")
@@ -145,6 +153,15 @@ def fixture_object(
     except ValueError:
         return None
     return candidate, key
+
+
+def value_axis_metadata(axis: str, mode: str, meta: dict) -> dict:
+    meta["chunks"] = [1] if axis == "time" else meta["shape"]
+    if axis == "time" and mode == "split_time_values_fill":
+        meta["fill_value"] = 7200.0
+    if mode == "split_time_values_stall":
+        meta["compressor"] = {"id": "gzip", "level": 1}
+    return meta
 
 
 def parse_range(value: str, total: int) -> tuple[int, int] | None:
@@ -302,6 +319,19 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.close_connection = True
             return
+        compact = split_time and mode.startswith("split_time_values")
+        if compact and object_key == ".zmetadata":
+            root = path.parent
+            docs = {
+                item.relative_to(root).as_posix(): json.loads(item.read_bytes())
+                for item in root.rglob(".z*")
+                if item.name in {".zarray", ".zattrs", ".zgroup"}
+            }
+            for axis in ("time", "y", "x"):
+                key = f"nested/{axis}/.zarray"
+                docs[key] = value_axis_metadata(axis, mode, docs[key])
+            self.send_json({"zarr_consolidated_format": 1, "metadata": docs})
+            return
         if not path.is_file():
             self.send_empty(404)
             return
@@ -316,11 +346,11 @@ class Handler(BaseHTTPRequestHandler):
             body = json.dumps({**json.loads(body), "shape": [3]}).encode()
         if split_time:
             # Expose the two little-endian f64 timestamps as separate objects.
-            missing = mode in {"split_time_fill", "split_time_no_fill"}
+            missing = mode in {"split_time_fill", "split_time_no_fill", "split_time_values_fill"}
             if object_key == "nested/time/.zarray":
                 meta = {**json.loads(body), "chunks": [1]}
                 if missing:
-                    meta["fill_value"] = 7200.0 if mode == "split_time_fill" else None
+                    meta["fill_value"] = None if mode == "split_time_no_fill" else 7200.0
                 body = json.dumps(meta).encode()
             elif object_key == "nested/time/0":
                 body = body[:8]
@@ -331,10 +361,27 @@ class Handler(BaseHTTPRequestHandler):
                 body = body[8:]
                 if mode == "split_time_duplicate":
                     body = struct.pack("<d", 0.0)
-                elif mode == "split_time_short":
+                elif mode in {"split_time_short", "split_time_values_bad"}:
                     body = body[:-1]
+                elif mode == "split_time_values_big":
+                    body += b"x"
                 elif mode == "split_time_overflow":
                     body = struct.pack("<d", 1e30)
+        stall_values = False
+        if compact:
+            # Give each horizontal axis one full object, without edge padding.
+            packed = mode == "split_time_values_stall"
+            if object_key in {"nested/x/.zarray", "nested/y/.zarray", "nested/time/.zarray"}:
+                body = json.dumps(value_axis_metadata(path.parent.name, mode, json.loads(body))).encode()
+            if object_key in {"nested/x/0", "nested/y/0"}:
+                cells = 6 if object_key == "nested/x/0" else 5
+                body = (body + path.with_name("1").read_bytes())[: cells * 8]
+            if packed and object_key in {"nested/x/0", "nested/y/0", "nested/time/0", "nested/time/1"}:
+                body = gzip.compress(body, compresslevel=1, mtime=0)
+                # The same-session retry starts with fresh metadata.
+                with STATS_LOCK:
+                    paths = STATS[case].paths
+                    stall_values = paths[".zmetadata"] + paths["nested/time/.zarray"] == 1
         if split_data:
             # Two 3x4 float32 planes in one spatial window.
             if object_key == "nested/raw/.zarray":
@@ -352,6 +399,7 @@ class Handler(BaseHTTPRequestHandler):
         etag = f'"{sha256(body).hexdigest()}"'
         if (
             stall_data
+            or stall_values
             or (mode == "stall_chunk" and object_key == "nested/raw/0.0.0")
             or (mode == "split_time_stall" and object_key == "nested/time/1")
         ):
@@ -393,6 +441,11 @@ class Handler(BaseHTTPRequestHandler):
                 elif object_key == second:
                     if not stats.first_arrived.wait(5):
                         self.send_empty(409)
+                        return
+                    if mode == "split_time_values_bad":
+                        # Return a later transport error before the short timestamp.
+                        self.send_empty(403)
+                        stats.second_sent.set()
                         return
                     release = stats.second_sent
             self.send_response(200)

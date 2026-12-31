@@ -24,6 +24,7 @@ pub(crate) const HTTP_LISTING_UNSUPPORTED: &str = "HTTP(S) Zarr stores do not su
 pub(super) struct HttpBackend {
     client: Client,
     root: HttpStoreUrl,
+    negotiate_http2: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -38,10 +39,18 @@ impl HttpBackend {
 
     pub(super) fn new(raw: &str, allow_insecure_http: bool) -> ZarrFdwResult<Self> {
         let root = HttpStoreUrl::parse(raw, allow_insecure_http)?;
-        let client = Client::builder()
+        Ok(Self {
+            client: Self::build_client(!allow_insecure_http, false)?,
+            root,
+            negotiate_http2: false,
+        })
+    }
+
+    fn build_client(https_only: bool, negotiate_http2: bool) -> ZarrFdwResult<Client> {
+        let mut builder = Client::builder()
             .use_rustls_tls()
             .min_tls_version(reqwest::tls::Version::TLS_1_2)
-            .https_only(!allow_insecure_http)
+            .https_only(https_only)
             .redirect(redirect::Policy::none())
             .referer(false)
             .no_proxy()
@@ -51,10 +60,13 @@ impl HttpBackend {
             .no_zstd()
             .retry(reqwest::retry::never())
             .connect_timeout(CONNECT_TIMEOUT)
-            .user_agent(concat!("pg_zarr/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("pg_zarr/", env!("CARGO_PKG_VERSION")));
+        if !negotiate_http2 {
+            builder = builder.http1_only();
+        }
+        builder
             .build()
-            .map_err(|_| http_access_error("<store>", "client initialization failed"))?;
-        Ok(Self { client, root })
+            .map_err(|_| http_access_error("<store>", "client initialization failed"))
     }
 
     async fn read_whole(self, key: String, max_bytes: usize) -> ZarrFdwResult<Option<Vec<u8>>> {
@@ -244,6 +256,16 @@ impl HttpBackend {
 impl StorageBackend for HttpBackend {
     fn kind(&self) -> StorageBackendKind {
         StorageBackendKind::Http
+    }
+
+    // Table options arrive after server construction. Switch before the
+    // first GET so the manifest and its chunks share the negotiated session.
+    fn set_http2_negotiation(&mut self, enabled: bool) -> ZarrFdwResult<()> {
+        if self.root.root.scheme() == "https" && self.negotiate_http2 != enabled {
+            self.client = Self::build_client(true, enabled)?;
+            self.negotiate_http2 = enabled;
+        }
+        Ok(())
     }
 
     fn get_object_owned(&self, key: String, max_bytes: usize) -> StoreFuture<Option<Vec<u8>>> {

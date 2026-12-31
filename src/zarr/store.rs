@@ -14,7 +14,6 @@ use futures_util::future::LocalBoxFuture;
 use pgrx::pg_sys;
 use std::collections::HashMap;
 use std::future::Future;
-use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
 use tokio::time::{MissedTickBehavior, interval};
@@ -60,6 +59,10 @@ impl StorageBackendKind {
 
 pub(crate) trait StorageBackend: Send + Sync {
     fn kind(&self) -> StorageBackendKind;
+
+    fn set_http2_negotiation(&mut self, _enabled: bool) -> ZarrFdwResult<()> {
+        Ok(())
+    }
 
     fn get_object_owned(&self, key: String, max_bytes: usize) -> StoreFuture<Option<Vec<u8>>>;
 
@@ -552,7 +555,7 @@ impl StorageBackend for S3Backend {
 /// Query-local storage coordinator.
 pub(crate) struct ZarrStore {
     pub rt: Runtime,
-    backend: Arc<dyn StorageBackend>,
+    backend: Box<dyn StorageBackend>,
 }
 
 impl ZarrStore {
@@ -586,7 +589,7 @@ impl ZarrStore {
             .build()
             .map_err(CreateRuntimeError::FailedToCreateAsyncRuntime)?;
         let store_url = require_option("store_url", &server.options)?;
-        let backend: Arc<dyn StorageBackend> = match kind {
+        let backend: Box<dyn StorageBackend> = match kind {
             StorageBackendKind::S3 => {
                 let url = StoreUrl::parse(store_url)?;
                 let auth_mode = validate_auth_options(&server.options)?;
@@ -638,12 +641,12 @@ impl ZarrStore {
                         Self::build_client(&rt, &server.options, ClientAuth::ProviderChain)
                     }
                 }?;
-                Arc::new(S3Backend { client, url })
+                Box::new(S3Backend { client, url })
             }
-            StorageBackendKind::Local => Arc::new(LocalBackend::new(store_url)?),
+            StorageBackendKind::Local => Box::new(LocalBackend::new(store_url)?),
             StorageBackendKind::Http => {
                 let allow_insecure_http = boolean_option(&server.options, HTTP_INSECURE_OPTION)?;
-                Arc::new(HttpBackend::new(store_url, allow_insecure_http)?)
+                Box::new(HttpBackend::new(store_url, allow_insecure_http)?)
             }
         };
 
@@ -652,6 +655,10 @@ impl ZarrStore {
 
     pub(crate) fn backend_kind(&self) -> StorageBackendKind {
         self.backend.kind()
+    }
+
+    pub(super) fn set_http2_negotiation(&mut self, enabled: bool) -> ZarrFdwResult<()> {
+        self.backend.set_http2_negotiation(enabled)
     }
 
     pub(crate) fn backend_label(&self) -> &'static str {
