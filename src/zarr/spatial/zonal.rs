@@ -8,7 +8,7 @@ use supabase_wrappers::prelude::{ForeignDataWrapper, Row};
 
 use super::super::aggregate::{checked_float_add_f64, compare_f64};
 use super::super::selectors::{DimensionSelectors, OPT_DIMENSION_SELECTORS};
-use super::super::zarr_fdw::ZarrFdw;
+use super::super::zarr_fdw::{ZarrFdw, ZonalScan};
 use super::super::{ZarrFdwError, ZarrFdwResult};
 use super::catalog::{load_zarr_foreign_table, load_zarr_foreign_table_with_selectors};
 use super::grid::{CoordinateEnvelope, HorizontalCell};
@@ -202,11 +202,6 @@ fn visit_foreign_table_cells(
     )
 }
 
-enum ZonalScan {
-    Slice,
-    TimeRange,
-}
-
 /// Share invoker privilege checks, selector binding and cleanup for all
 /// polygon reductions, including batches spanning disjoint chunk windows.
 fn with_zonal_scan<T>(
@@ -237,10 +232,7 @@ fn with_zonal_scan<T>(
         None => DimensionSelectors::default(),
     };
     let mut fdw = ZarrFdw::new(table.server)?;
-    match scan {
-        ZonalScan::Slice => fdw.set_zonal_selectors(call_selectors)?,
-        ZonalScan::TimeRange => fdw.set_call_dimension_selectors(call_selectors)?,
-    }
+    fdw.set_zonal_selectors(call_selectors, scan)?;
     let begin = <ZarrFdw as ForeignDataWrapper<ZarrFdwError>>::begin_scan(
         &mut fdw,
         &[],

@@ -726,8 +726,8 @@ For `zarr_zonal_stats` and `zarr_zonal_stats_batch`, a physical time
 `index` on the table or the call can narrow a projected time coordinate to
 one stored chunk. The selected chunk still passes decoding and finite-value
 checks. The timestamp is converted when the scan visits a matching cell.
-Unrequested time chunks are not inspected. Time value selectors, sharded time
-coordinates and by-time queries keep their usual vector reads.
+Unrequested time chunks are not inspected. Selecting by timestamp or reading
+sharded time coordinates still requires the full vector.
 
 ### Calculate statistics for many polygons
 
@@ -812,10 +812,16 @@ See [the complete ERA5 example](earth.md#one-day-for-13-regions) to create
   1,000,000 steps and 1,000,000 output rows. Split longer runs into
   adjacent ranges and use the previous stop as the next start.
 
-The function reads the full time coordinate vector once, even for a short
-range. For a single hour, [the single-step batch](#calculate-statistics-for-many-polygons)
-can read just one time coordinate chunk. To select by timestamp instead
-of position for a single region, use the functions below.
+When the store keeps each time coordinate chunk in a separate object,
+pg_zarr reads only the chunks that contain a requested index. For example,
+if each chunk holds 100 timestamps, the range `[98, 102)` reads chunks 0
+and 1 and returns indexes 98, 99, 100 and 101 for each region.
+
+Each fetched chunk must decode correctly. All timestamps stored inside the
+axis bounds in that chunk must be finite, including neighbors outside the
+requested range. Other chunks are skipped. The existing size limits on the
+time axis still apply. Sharded time coordinates use the full vector.
+To select by timestamp for a single region, use the functions below.
 
 ### Add a time range to polygon queries
 
