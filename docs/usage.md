@@ -127,6 +127,43 @@ unsatisfiable conditioned object fails instead of combining two shard
 generations. Responses remain bounded when `Content-Length` is absent, and
 PostgreSQL cancellation is polled while awaiting headers and body chunks.
 
+### Reuse an HTTPS connection between polygon queries
+
+If your application runs several polygon queries on the same database
+connection, it can spend time opening a new connection to the same HTTPS
+server each time. To try reusing it, a superuser can run the following
+command on an existing anonymous HTTPS server.
+
+```sql
+ALTER SERVER https_zarr_server OPTIONS (ADD reuse_https_connections 'true');
+```
+
+The default is off. This setting applies to `zarr_cells`, `zarr_zonal_stats`,
+`zarr_zonal_stats_batch` and `zarr_zonal_stats_batch_by_time`. Ordinary
+foreign table scans and the single-polygon `zarr_zonal_stats_by_time`
+function still create a new client. S3, plain HTTP and local stores
+reject this option.
+
+Each PostgreSQL backend can keep one HTTPS client after a successful
+polygon scan. A repeat still checks permissions and reads the metadata,
+coordinates and values again. The client can be reused only with the same
+server, owner, database, user identities, URL, read limits and protocol
+mode. A failed scan discards the client. A different database connection
+starts with its own client.
+
+The next polygon call checks the age of the client. After 15 seconds idle
+or 60 seconds since creation it starts fresh. While the backend sits idle,
+up to four sockets can remain open until the next call or session exit.
+The remote server can close a connection sooner. Measure both the first
+and the repeat query on your own network using the
+[ERA5 comparison](direct-sql.md).
+
+To disable reuse, remove the server option.
+
+```sql
+ALTER SERVER https_zarr_server OPTIONS (DROP reuse_https_connections);
+```
+
 ### Limit concurrent reads
 
 Use these optional server settings to control chunk reads and caching.

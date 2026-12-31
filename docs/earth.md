@@ -8,6 +8,9 @@ Use a non-root account with [pg_zarr and PostGIS installed](install.md) for the 
 
 ## Direct HTTPS benchmark
 
+For a short SQL example and a timed comparison with Python, see
+[SQL and Python on the same Zarr cube](direct-sql.md).
+
 Rebuild and install the extension from this revision before running the [benchmark](https://github.com/HamzaMPSY/pg_zarr/blob/main/examples/earth/https.py). By default, the Zarr servers point directly to public HTTPS roots. PostgreSQL fetches the metadata, coordinates and selected chunks. Each repetition issues fresh queries. There is no local Zarr copy, loopback proxy or fallback. The temporary PostgreSQL instance holds catalog entries and query results.
 
 ```sh
