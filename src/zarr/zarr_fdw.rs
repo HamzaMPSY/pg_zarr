@@ -308,13 +308,32 @@ fn spatial_time_value_in_range(
     Ok(start_micros <= micros && micros < end_micros)
 }
 
-/// A physical time selector can project one timestamp without materializing
-/// a full vector. Keep the scalar separate so no planner can mistake it for
-/// a vector starting at zero.
-struct FixedTime {
+/// Only these operations can project a known physical time interval.
+#[derive(Clone, Copy)]
+pub(super) enum ZonalScan {
+    Slice,
+    TimeRange(IndexBounds),
+}
+
+/// Keep partial coordinates outside the planner's zero-based, full-axis vectors.
+struct ProjectedTime {
     axis: usize,
-    index: usize,
-    raw: f64,
+    start: usize,
+    values: Vec<f64>,
+}
+
+impl ProjectedTime {
+    fn at(&self, index: usize) -> ZarrFdwResult<f64> {
+        index
+            .checked_sub(self.start)
+            .and_then(|offset| self.values.get(offset))
+            .copied()
+            .ok_or_else(|| {
+                ZarrFdwError::InvalidMetadata(
+                    "time cursor outside the selected coordinate".to_string(),
+                )
+            })
+    }
 }
 
 #[wrappers_fdw(
@@ -351,8 +370,8 @@ pub(crate) struct ZarrFdw {
     fill_bytes: Option<Vec<u8>>,
     // coordinate values per axis when required by projection or restrictions
     coords: Vec<Option<Vec<f64>>>,
-    zonal_scan: bool,
-    fixed_time: Option<FixedTime>,
+    zonal_scan: Option<ZonalScan>,
+    projected_time: Option<ProjectedTime>,
     // conservative physical cell window shared by ordinary and spatial scans
     selection: Selection,
     // Persistent foreign-table selectors and one optional selector-aware
@@ -839,14 +858,15 @@ impl ZarrFdw {
         Ok(())
     }
 
-    /// A zonal operation owns X/Y and can only visit one auxiliary time.
-    /// By-time operations need the full vector and use the normal setup.
+    /// A physical range belongs to the operation, not to either selector
+    /// document. Keep the two sources separate for axis ownership checks.
     pub(super) fn set_zonal_selectors(
         &mut self,
         selectors: DimensionSelectors,
+        scan: ZonalScan,
     ) -> ZarrFdwResult<()> {
         self.set_call_dimension_selectors(selectors)?;
-        self.zonal_scan = true;
+        self.zonal_scan = Some(scan);
         Ok(())
     }
 
@@ -1016,6 +1036,17 @@ impl ZarrFdw {
     /// Arrays may contain singleton auxiliary dimensions, but execution needs
     /// exactly one time axis and one unambiguous horizontal pair.
     pub(super) fn spatial_time_layout(&self) -> ZarrFdwResult<SpatialTimeLayout> {
+        // Timestamp searches require a complete vector, even if a physical
+        // batch could emit the requested timestamps from a projection.
+        self.checked_time_layout(None)
+    }
+
+    pub(super) fn spatial_batch_time_axis(&self) -> ZarrFdwResult<usize> {
+        let projected = self.projected_time.as_ref().map(|time| time.axis);
+        Ok(self.checked_time_layout(projected)?.time)
+    }
+
+    fn checked_time_layout(&self, projected: Option<usize>) -> ZarrFdwResult<SpatialTimeLayout> {
         let meta = self.axis_meta.as_ref().ok_or_else(|| {
             ZarrFdwError::InvalidMetadata(
                 "spatial-time execution requires an initialized array scan".to_string(),
@@ -1028,6 +1059,9 @@ impl ZarrFdw {
         )?;
 
         for axis in [layout.time, layout.horizontal.x, layout.horizontal.y] {
+            if axis == layout.time && projected == Some(axis) {
+                continue;
+            }
             if self.coords.get(axis).and_then(Option::as_deref).is_none() {
                 return Err(ZarrFdwError::InvalidMetadata(format!(
                     "spatial-time coordinate '{}' was not loaded",
@@ -1281,6 +1315,13 @@ impl ZarrFdw {
         axis: usize,
         index: usize,
     ) -> ZarrFdwResult<f64> {
+        if let Some(time) = self
+            .projected_time
+            .as_ref()
+            .filter(|time| time.axis == axis)
+        {
+            return time.at(index);
+        }
         let axis_name = self.axes.get(axis).ok_or_else(|| {
             ZarrFdwError::InvalidMetadata(format!(
                 "spatial coordinate axis {axis} is outside array rank {}",
@@ -1807,13 +1848,12 @@ impl ZarrFdw {
             .ok_or_else(|| {
                 ZarrFdwError::InvalidMetadata(format!("coordinate index overflow on axis {axis}"))
             })?;
-        let coord = if let Some(fixed) = self.fixed_time.as_ref().filter(|t| t.axis == axis) {
-            if fixed.index != global {
-                return Err(ZarrFdwError::InvalidMetadata(
-                    "time cursor outside the selected coordinate".to_string(),
-                ));
-            }
-            fixed.raw
+        let coord = if let Some(time) = self
+            .projected_time
+            .as_ref()
+            .filter(|time| time.axis == axis)
+        {
+            time.at(global)?
         } else {
             let coords = self.coords[axis].as_deref().ok_or_else(|| {
                 ZarrFdwError::InvalidMetadata(format!(
@@ -3096,6 +3136,43 @@ fn read_coordinate_metadata(
     Ok((node, fill_value))
 }
 
+/// Convert inclusive time bounds into a half-open object window and the
+/// exact number of retained values. The declared axis and chunk are capped
+/// before this call, so a validated end index can safely be incremented.
+fn projected_time_window(
+    bounds: IndexBounds,
+    coordinate_len: usize,
+    chunk_len: usize,
+) -> ZarrFdwResult<(usize, usize, usize)> {
+    if bounds.is_empty() || bounds.end >= coordinate_len {
+        return Err(ZarrFdwError::InvalidMetadata(format!(
+            "time index range [{}, {}) exceeds the time axis",
+            bounds.start,
+            bounds.end.saturating_add(1)
+        )));
+    }
+    Ok((
+        bounds.start / chunk_len,
+        bounds.end / chunk_len + 1,
+        bounds.end - bounds.start + 1,
+    ))
+}
+
+/// Include all logical cells in finite-value checks, including the neighbors
+/// of the request in the same object. Physical edge padding is already gone.
+fn projected_time_slice<'a>(
+    name: &str,
+    logical: &'a [f64],
+    start: usize,
+    bounds: IndexBounds,
+) -> ZarrFdwResult<&'a [f64]> {
+    validate_coordinate_window(name, logical, start)?;
+    // The object window guarantees start <= bounds.end and an intersection.
+    let from = bounds.start.saturating_sub(start);
+    let to = (bounds.end - start + 1).min(logical.len());
+    Ok(&logical[from..to])
+}
+
 /// Read a validated 1D numeric coordinate array and return its values as `f64`.
 fn read_coordinate_values(
     fdw: &mut ZarrFdw,
@@ -3103,7 +3180,7 @@ fn read_coordinate_values(
     name: &str,
     coordinate: &ArrayNode,
     fill_value: Option<f64>,
-    only_index: Option<usize>,
+    projection: Option<IndexBounds>,
 ) -> ZarrFdwResult<Vec<f64>> {
     let dir = join_key(prefix, name);
     let meta = &coordinate.meta;
@@ -3149,17 +3226,8 @@ fn read_coordinate_values(
             axis: name.to_string(),
             error: "coordinate chunk count exceeds this platform's index capacity".to_string(),
         })?;
-    let (first, stop, capacity) = match only_index {
-        Some(index) if index < coordinate_len => {
-            let chunk = index / chunk_len;
-            (chunk, chunk + 1, chunk_len.min(coordinate_len))
-        }
-        Some(index) => {
-            return Err(ZarrFdwError::CoordinateReadError {
-                axis: name.to_string(),
-                error: format!("coordinate index {index} outside length {coordinate_len}"),
-            });
-        }
+    let (first, stop, capacity) = match projection {
+        Some(bounds) => projected_time_window(bounds, coordinate_len, chunk_len)?,
         None => (0, chunk_count, coordinate_len),
     };
     let mut values = Vec::new();
@@ -3176,6 +3244,7 @@ fn read_coordinate_values(
         .min(fdw.max_inflight_bytes / direct_limit);
     let mut ready = Vec::new().into_iter();
     for chunk_index in first..stop {
+        fdw.process_pending_interrupt()?;
         let (object_key, encoded) = match &meta.storage_layout {
             StorageLayout::Direct => {
                 if ready.len() == 0 {
@@ -3330,8 +3399,12 @@ fn read_coordinate_values(
                         "coordinate chunk '{object_key}' starts beyond the declared array length"
                     ),
                 })?;
-        let effective_len = remaining.min(chunk_len);
-        values.extend_from_slice(&decoded_values[..effective_len]);
+        let logical = &decoded_values[..remaining.min(chunk_len)];
+        let selected = match projection {
+            Some(bounds) => projected_time_slice(name, logical, start, bounds)?,
+            None => logical,
+        };
+        values.extend_from_slice(selected);
     }
     Ok(values)
 }
@@ -3520,8 +3593,8 @@ impl ForeignDataWrapper<ZarrFdwError> for ZarrFdw {
             scientific_decoder: None,
             fill_bytes: None,
             coords: Vec::new(),
-            zonal_scan: false,
-            fixed_time: None,
+            zonal_scan: None,
+            projected_time: None,
             selection: Selection::default(),
             dimension_selectors: BoundDimensionSelectors::default(),
             call_dimension_selectors: DimensionSelectors::default(),
@@ -3966,19 +4039,30 @@ impl ForeignDataWrapper<ZarrFdwError> for ZarrFdw {
                         ))
                     })?;
                     validate_coordinate_decoding_attributes(dimension.name(), &node.attributes)?;
-                    // Only a physical index fixes the time without comparing
-                    // coordinate values. Preserve full reads for mixed selectors,
-                    // sharded vectors and queries that need time for pruning.
-                    let fixed_index = if self.zonal_scan
-                        && time_axis == Some(axis)
+                    // Never expose a partial vector to quals or numeric selectors.
+                    // Leave conflicts on the ordinary path for the ownership check.
+                    let projection = if time_axis == Some(axis)
                         && quals.is_empty()
                         && matches!(node.meta.storage_layout, StorageLayout::Direct)
                         && !bound_dimension_selectors.requires_coordinate(axis)
                         && !bound_call_dimension_selectors.requires_coordinate(axis)
                     {
-                        bound_call_dimension_selectors
-                            .exact_index(axis)
-                            .or_else(|| bound_dimension_selectors.exact_index(axis))
+                        match self.zonal_scan {
+                            Some(ZonalScan::Slice) => bound_call_dimension_selectors
+                                .exact_index(axis)
+                                .or_else(|| bound_dimension_selectors.exact_index(axis))
+                                .map(|index| IndexBounds {
+                                    start: index,
+                                    end: index,
+                                }),
+                            Some(ZonalScan::TimeRange(bounds))
+                                if !bound_dimension_selectors.selects_axis(axis)
+                                    && !bound_call_dimension_selectors.selects_axis(axis) =>
+                            {
+                                Some(bounds)
+                            }
+                            _ => None,
+                        }
                     } else {
                         None
                     };
@@ -3988,20 +4072,13 @@ impl ForeignDataWrapper<ZarrFdwError> for ZarrFdw {
                         coordinate.name(),
                         node,
                         coordinate_fill_values[axis],
-                        fixed_index,
+                        projection,
                     )?;
-                    if let Some(index) = fixed_index {
-                        let offset = index % node.meta.chunk_extent(0)?;
-                        validate_coordinate_window(dimension.name(), &values, index - offset)?;
-                        self.fixed_time = Some(FixedTime {
+                    if let Some(bounds) = projection {
+                        self.projected_time = Some(ProjectedTime {
                             axis,
-                            index,
-                            raw: *values.get(offset).ok_or_else(|| {
-                                ZarrFdwError::InvalidMetadata(
-                                    "selected time missing from decoded coordinate chunk"
-                                        .to_string(),
-                                )
-                            })?,
+                            start: bounds.start,
+                            values,
                         });
                         coords.push(None);
                         continue;
@@ -4141,8 +4218,8 @@ impl ForeignDataWrapper<ZarrFdwError> for ZarrFdw {
         self.chunk_cursor = ChunkIndexCursor::default();
         self.current_chunk.clear();
         self.coords.clear();
-        self.zonal_scan = false;
-        self.fixed_time = None;
+        self.zonal_scan = None;
+        self.projected_time = None;
         self.selection = Selection::default();
         self.dimension_selectors = BoundDimensionSelectors::default();
         self.call_dimension_selectors = DimensionSelectors::default();
@@ -4682,6 +4759,59 @@ mod unit_tests {
             ),
             Err(ZarrFdwError::ColumnTypeMismatch { column, .. }) if column == "value"
         ));
+    }
+
+    #[test]
+    fn projected_time_windows_trim_crossings_and_final_partial_chunks() {
+        let input = [2.0, 0.0, 1.0, 1.0, -1.0, 4.0, 3.0];
+        for start in 0..input.len() {
+            for end in start..input.len() {
+                let bounds = IndexBounds { start, end };
+                let (first, stop, len) = projected_time_window(bounds, input.len(), 3).unwrap();
+                let mut values = Vec::new();
+                for (i, logical) in input.chunks(3).enumerate() {
+                    let intersects = i * 3 <= end && start < i * 3 + logical.len();
+                    assert_eq!((first..stop).contains(&i), intersects);
+                    if intersects {
+                        values.extend_from_slice(
+                            projected_time_slice("time", logical, i * 3, bounds).unwrap(),
+                        );
+                    }
+                }
+                assert_eq!(values.len(), len);
+                assert_eq!(values, input[start..=end]);
+                let time = ProjectedTime {
+                    axis: 1,
+                    start,
+                    values,
+                };
+                assert_eq!(time.at(start).unwrap(), input[start]);
+                assert_eq!(time.at(end).unwrap(), input[end]);
+                assert!(time.at(end + 1).is_err());
+                if start > 0 {
+                    assert!(time.at(start - 1).is_err());
+                }
+            }
+        }
+        assert!(projected_time_window(IndexBounds { start: 2, end: 1 }, 7, 3).is_err());
+        assert!(
+            projected_time_window(
+                IndexBounds {
+                    start: 0,
+                    end: usize::MAX
+                },
+                7,
+                3
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn projected_time_validates_neighbors_with_absolute_indexes() {
+        let bounds = IndexBounds { start: 4, end: 4 };
+        let error = projected_time_slice("time", &[0.0, 1.0, f64::NAN], 3, bounds).unwrap_err();
+        assert!(error.to_string().contains("index 5 is not finite"));
     }
 
     #[test]

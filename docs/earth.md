@@ -80,21 +80,33 @@ run both methods against the public ERA5 store. Each command checks all
 
 ```sh
 uv run --python 3.11 --script examples/earth/https.py --cases weather --hours 24 > hourly.json
-uv run --python 3.11 --script examples/earth/https.py --cases series --hours 24 > series.json
+uv run --python 3.11 --script examples/earth/https.py --cases series --hours 24 --repeat 3 > series.json
 ```
 
-| Method | SQL time | Metadata GETs | Coordinate GETs | Data GETs | Total GETs | Encoded bytes |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 24 hourly calls | 141.18 s | 384 | 72 | 24 | 480 | 56,138,492 |
-| One time range | 27.88 s | 16 | 22 | 24 | 62 | 56,020,058 |
+The 24 hours in this example share one chunk of timestamps. ERA5 stores each
+hour of temperature data in a separate global chunk. The query reads one
+time chunk, one latitude chunk, one longitude chunk and all 24 temperature
+chunks. The remaining 16 requests read metadata.
 
-All counts, minima, maxima, sums and means matched exactly. The range
-saved **418 requests**. Both methods downloaded the same 24 global
-temperature chunks. The speed difference came with fewer round trips
-and less repeated work, while the transfer size barely changed.
-These are single runs on ARM64 macOS with PostgreSQL 14.13, PostGIS 3.5.3
-and development builds. Network timing varies. Use `--repeat 3` to measure
-the variation on your own connection.
+| Day query | Median SQL time | Metadata GETs | Coordinate GETs | Data GETs | Total GETs | Encoded bytes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Full time axis (`b6faa95`) | 31.78 s | 16 | 22 | 24 | 62 | 56,020,058 |
+| Only the requested time chunks | 29.94 s | 16 | 3 | 24 | 43 | 55,952,537 |
+
+Both builds returned the same 312 results. Reading just the time chunks
+needed for this day saved **19 requests**. It saved 67,521 encoded bytes,
+a small fraction of the 55,944,452 bytes of temperature data. A day that
+crosses a time chunk boundary needs an extra coordinate request.
+
+To reproduce the table, install each build in turn and run the second
+command with a different output filename for each build. The table shows
+the median time of three runs. GETs and bytes are per run. We used PostgreSQL
+14.13, PostGIS 3.5.3 and development builds on ARM64 macOS. Network
+conditions and provider caches can affect SQL time.
+
+For comparison, 24 separate hourly calls took 141.18 seconds and 480 GETs
+in an earlier single run. Each call read the same metadata and coordinates
+again. All counts, minima, maxima, sums and means matched the day query.
 
 ### Measured HTTPS queries
 

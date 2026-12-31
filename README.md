@@ -33,7 +33,7 @@ The first build compiles the extension. The demo starts PostgreSQL 15 with PostG
 ## Read real data
 
 - [Query an hour of ERA5 weather](docs/first-query.md) from a public store over HTTPS or S3. The example checks a rectangle with 357 grid points.
-- [Calculate 24 hourly averages for the Netherlands and its 12 provinces](docs/earth.md#one-day-for-13-regions) in one SQL call. The HTTPS test used 62 requests for 312 results, down from 480 requests in separate hourly calls.
+- [Calculate 24 hourly averages for the Netherlands and its 12 provinces](docs/earth.md#one-day-for-13-regions) in one SQL call. The HTTPS test used 43 requests for 312 results, down from 480 requests in separate hourly calls.
 - [Calculate parcel averages](docs/parcels.md) and match each result to a field ID. Ten neighboring parcels needed 27 HTTP requests in a batch, down from 262 in separate calls on the [test dataset](docs/performance.md).
 - [Run the Sentinel and ERA5 examples](docs/earth.md) with independent checks for satellite samples, farm fields, countries, administrative regions and custom polygons.
 - [Connect your own array](docs/connect.md) and use `EXPLAIN ANALYZE` to see which chunks PostgreSQL reads.

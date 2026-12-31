@@ -31,8 +31,11 @@ MODES = {
     "redirect_chunk",
     "split_time",
     "split_time_duplicate",
+    "split_time_fill",
+    "split_time_no_fill",
     "split_time_overflow",
     "split_time_short",
+    "split_time_stall",
     "stall_chunk",
 }
 CASE_PATTERN = re.compile(r"^[A-Za-z0-9_-]+$")
@@ -272,11 +275,18 @@ class Handler(BaseHTTPRequestHandler):
         body = path.read_bytes()
         if split_time:
             # Expose the two little-endian f64 timestamps as separate objects.
+            missing = mode in {"split_time_fill", "split_time_no_fill"}
             if object_key == "nested/time/.zarray":
-                body = json.dumps({**json.loads(body), "chunks": [1]}).encode()
+                meta = {**json.loads(body), "chunks": [1]}
+                if missing:
+                    meta["fill_value"] = 7200.0 if mode == "split_time_fill" else None
+                body = json.dumps(meta).encode()
             elif object_key == "nested/time/0":
                 body = body[:8]
             elif object_key == "nested/time/1":
+                if missing:
+                    self.send_empty(404)
+                    return
                 body = body[8:]
                 if mode == "split_time_duplicate":
                     body = struct.pack("<d", 0.0)
@@ -285,7 +295,9 @@ class Handler(BaseHTTPRequestHandler):
                 elif mode == "split_time_overflow":
                     body = struct.pack("<d", 1e30)
         etag = f'"{sha256(body).hexdigest()}"'
-        if mode == "stall_chunk" and object_key == "nested/raw/0.0.0":
+        if (mode == "stall_chunk" and object_key == "nested/raw/0.0.0") or (
+            mode == "split_time_stall" and object_key == "nested/time/1"
+        ):
             self.send_response(200)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("ETag", etag)

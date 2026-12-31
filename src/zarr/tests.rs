@@ -1362,6 +1362,88 @@ mod tests {
         }
     }
 
+    fn series_slice_query(case: &str, mode: &str, index: usize, bounds: &str) -> String {
+        let server = format!("{case}_server");
+        create_http_e2e_server(&server, case, mode, "e2e.zarr");
+        Spi::run(&format!(
+            "ALTER SERVER {server} OPTIONS
+                (ADD compressed_cache_bytes '0', ADD max_concurrent_reads '4')"
+        ))
+        .unwrap();
+        create_http_time_y_x_table(case, &server, "nested/raw", false);
+        let stop = index + 1;
+        format!(
+            "SELECT * FROM zarr_zonal_stats_batch_by_time('{case}',
+               ARRAY[zarr_gis.ST_AsEWKB(zarr_gis.ST_MakeEnvelope({bounds},3857))],
+               {index}, {stop})"
+        )
+    }
+
+    #[pg_test]
+    fn zarr_http_series_fetches_only_intersecting_time_chunks() {
+        install_postgis_in_test_schema();
+        create_http_e2e_wrapper();
+        // The data chunk contains both time steps. A missing coordinate uses
+        // its declared 7200 ms fill without changing the physical data index.
+        for (case, mode, index, millis, mean) in [
+            ("slice_second", "split_time", 1, 3600, 122),
+            ("slice_skip_short", "split_time_short", 0, 0, 22),
+            ("slice_fill", "split_time_fill", 1, 7200, 122),
+        ] {
+            let query = series_slice_query(case, mode, index, "110,20,130,40");
+            let exact = Spi::get_one::<bool>(&format!(
+                "SELECT count(*) = 1 AND bool_and(
+                    s.region_index = 1 AND s.time_index = {index}
+                    AND s.time = timestamptz '1970-01-01 00:00:00+00'
+                                 + interval '1 millisecond' * {millis}
+                    AND s.count = 9 AND s.valid_count = 9 AND s.avg = {mean})
+                 FROM ({query}) s"
+            ))
+            .unwrap();
+            assert_eq!(exact, Some(true), "{case}");
+            assert_time_chunk_gets(case, &[index]);
+        }
+    }
+
+    #[pg_test]
+    fn zarr_http_series_checks_selected_time_before_value_reads() {
+        install_postgis_in_test_schema();
+        create_http_e2e_wrapper();
+        // Even an out-of-grid region needs a valid timestamp for its empty row.
+        for (case, mode, expected) in [
+            ("slice_short", "split_time_short", "expected exactly 8"),
+            ("slice_no_fill", "split_time_no_fill", "fill_value is null"),
+            (
+                "slice_overflow",
+                "split_time_overflow",
+                "time conversion produced",
+            ),
+        ] {
+            let query = series_slice_query(case, mode, 1, "999,999,1000,1000");
+            let error = capture_query_error(&query);
+            assert!(error.contains(expected), "{case}: {error}");
+            assert_failed_series_reads(case);
+        }
+    }
+
+    #[pg_test]
+    fn zarr_http_series_selected_time_read_honors_statement_timeout() {
+        install_postgis_in_test_schema();
+        create_http_e2e_wrapper();
+        let query = series_slice_query("slice_stall", "split_time_stall", 1, "110,20,130,40");
+        assert_stalled_query_times_out(&query);
+        assert_failed_series_reads("slice_stall");
+    }
+
+    fn assert_failed_series_reads(case: &str) {
+        let stats = assert_time_chunk_gets(case, &[1]);
+        let keys = stats["paths"].as_object().unwrap();
+        assert!(
+            !keys.keys().any(|k| k.starts_with("nested/raw/0.")),
+            "{stats}"
+        );
+    }
+
     fn split_time_zonal_query(
         case: &str,
         mode: &str,
@@ -1388,15 +1470,22 @@ mod tests {
         }
     }
 
-    fn assert_time_chunk_gets(case: &str, full_vector: bool) {
+    fn assert_time_chunk_gets(case: &str, expected: &[usize]) -> serde_json::Value {
         let stats = http_case_stats(case);
         let keys = stats["paths"].as_object().unwrap();
-        assert_eq!(keys["nested/time/1"], 1, "{stats}");
-        if full_vector {
-            assert_eq!(keys["nested/time/0"], 1, "{stats}");
-        } else {
-            assert!(!keys.contains_key("nested/time/0"), "{stats}");
+        let mut fetched = Vec::new();
+        for (key, count) in keys {
+            if let Some(index) = key
+                .strip_prefix("nested/time/")
+                .and_then(|s| s.parse::<usize>().ok())
+            {
+                assert_eq!(count, 1, "{stats}");
+                fetched.push(index);
+            }
         }
+        fetched.sort_unstable();
+        assert_eq!(fetched, expected, "{stats}");
+        stats
     }
 
     #[pg_test]
@@ -1422,7 +1511,7 @@ mod tests {
             ))
             .unwrap();
             assert_eq!(matches, Some(true), "{case}");
-            assert_time_chunk_gets(case, full_vector);
+            assert_time_chunk_gets(case, if full_vector { &[0, 1] } else { &[1] });
         }
         let query = split_time_zonal_query(
             "zt_conflict",
@@ -1438,7 +1527,7 @@ mod tests {
             .unwrap(),
             Some(true)
         );
-        assert_time_chunk_gets("zt_conflict", true);
+        assert_time_chunk_gets("zt_conflict", &[0, 1]);
     }
 
     #[pg_test]
@@ -1452,7 +1541,7 @@ mod tests {
             let query = split_time_zonal_query(mode, mode, None, r#"{"time":{"index":1}}"#, true);
             let error = capture_query_error(&query);
             assert!(error.contains(expected), "{error}");
-            assert_time_chunk_gets(mode, false);
+            assert_time_chunk_gets(mode, &[1]);
         }
     }
 
@@ -2463,8 +2552,7 @@ mod tests {
         );
     }
 
-    #[pg_test]
-    fn zarr_http_stalled_body_honors_statement_timeout_e2e() {
+    fn assert_stalled_query_times_out(query: &str) {
         // `SET statement_timeout` inside this pg_test would be too late: the
         // outer test statement has already started. Arm PostgreSQL's existing
         // statement-timeout handler directly so it fires while reqwest is
@@ -2475,6 +2563,18 @@ mod tests {
         }
         const STATEMENT_TIMEOUT_ID: std::ffi::c_int = 3;
 
+        unsafe { enable_timeout_after(STATEMENT_TIMEOUT_ID, 1_500) };
+        let message = capture_query_error(query);
+        unsafe { disable_timeout(STATEMENT_TIMEOUT_ID, false) };
+        assert!(
+            message.contains("canceling statement due to statement timeout"),
+            "message: {message}"
+        );
+        assert_eq!(Spi::get_one::<i32>("SELECT 1").unwrap(), Some(1));
+    }
+
+    #[pg_test]
+    fn zarr_http_stalled_body_honors_statement_timeout_e2e() {
         create_http_e2e_wrapper();
         create_http_e2e_server(
             "zarr_http_stall_server",
@@ -2488,20 +2588,13 @@ mod tests {
             "nested/raw",
             false,
         );
-        unsafe { enable_timeout_after(STATEMENT_TIMEOUT_ID, 1_500) };
-        let message = capture_query_error(
+        assert_stalled_query_times_out(
             r#"SELECT value
                  FROM zarr_http_stall
                 WHERE time = '1970-01-01 00:00:00+00'::timestamptz
                   AND y = 20
                   AND x = 110"#,
         );
-        unsafe { disable_timeout(STATEMENT_TIMEOUT_ID, false) };
-        assert!(
-            message.contains("canceling statement due to statement timeout"),
-            "message: {message}"
-        );
-        assert_eq!(Spi::get_one::<i32>("SELECT 1").unwrap(), Some(1));
     }
 
     #[pg_test]

@@ -43,9 +43,9 @@ fn zarr_zonal_stats_batch_by_time(
     let (times, rows) = with_zonal_scan(
         foreign_table,
         Some(dimension_selectors),
-        ZonalScan::TimeRange,
+        ZonalScan::TimeRange(bounds),
         |fdw, postgis| {
-            let axis = fdw.spatial_time_layout()?.time;
+            let axis = fdw.spatial_batch_time_axis()?;
             // Validate the end even if no polygon overlaps the array.
             fdw.spatial_coordinate_at_index(axis, bounds.end)
                 .map_err(|_| {
